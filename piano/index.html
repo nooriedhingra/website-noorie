@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Air piano duet</title>
+<meta name="description" content="Play a piano in the air with your webcam.">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=IM+Fell+Double+Pica:ital@0;1&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* Layout: a split screen with no frames. Left half is the camera, right half is a 3D piano from the player's seat. */
+:root{color-scheme:dark;--dark:#150d08;--ivory:#f3ead8;--dim:#bba78d;--felt:#a3261e;
+  --serif:"IM Fell Double Pica",Georgia,serif;--sans:"Figtree",system-ui,sans-serif}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--dark);color:var(--ivory);font:15px/1.5 var(--sans);overflow:hidden}
+button,input{font:inherit}
+:focus-visible{outline:2px solid var(--ivory);outline-offset:3px}
+main{height:100%;display:grid;grid-template-columns:1fr 1fr}
+@media (max-width:760px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
+section{position:relative;overflow:hidden;min-width:0;min-height:0}
+.who{position:absolute;top:22px;left:26px;font:26px/1 var(--serif);text-shadow:0 1px 10px rgba(0,0,0,.75);z-index:2;pointer-events:none}
+#video,#overlay,#scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+#video{object-fit:cover;transform:scaleX(-1);filter:sepia(.14) saturate(.92) contrast(1.04)}
+#overlay{pointer-events:none}
+#intro{position:absolute;left:26px;right:26px;bottom:84px;max-width:400px;z-index:2}
+#intro h1{font:400 clamp(38px,4.6vw,64px)/1 var(--serif);margin:0 0 16px;text-wrap:balance}
+#intro p{margin:0 0 22px;color:var(--dim);max-width:36ch}
+#start{background:var(--ivory);color:#22150c;border:0;border-radius:4px;padding:12px 20px;font-weight:600;cursor:pointer}
+#start:hover{background:#fff}#start:disabled{opacity:.55;cursor:default}
+#status{min-height:1.5em;margin-top:12px;color:var(--dim)}
+#bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
+#bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
+#bar input{accent-color:var(--felt)}#line{width:110px}
+.idle #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
+.idle{cursor:none}
+#fail{position:absolute;inset:auto 26px 26px;color:var(--dim)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <section id="you">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div class="who">You</div>
+    <div id="intro">
+      <h1>Play it in the air</h1>
+      <p>Hold your hands above the red line, then dip a fingertip through it. The piano plays that key.</p>
+      <button id="start">Start camera</button>
+      <div id="status" role="status"></div>
+    </div>
+    <div id="bar">
+      <label for="line">Line height <input type="range" id="line" min="30" max="88" value="60"></label>
+      <label for="all"><input type="checkbox" id="all"> All white keys</label>
+      <label for="thumbs"><input type="checkbox" id="thumbs"> Use thumbs</label>
+    </div>
+  </section>
+  <section id="claude">
+    <canvas id="scene" aria-label="Piano. Click a key or press 1 to 6 to play."></canvas>
+    <div id="fail"></div>
+  </section>
+</main>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+const $ = id => document.getElementById(id);
+const LOW = 41, HIGH = 91;                       // keys that exist on the model
+const NUMBERED = [62,66,67,69,71,72];            // stickers 1 to 6: D, F sharp, G, A, B, C
+const ALLWHITE = [60,62,64,65,67,69,71,72,74,76];
+const NAMES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const isBlack = m => [1,3,6,8,10].includes(m % 12);
+const zones = () => $('all').checked ? ALLWHITE : NUMBERED;
+const label = m => !$('all').checked && NUMBERED.includes(m) ? String(NUMBERED.indexOf(m) + 1) : NAMES[m % 12];
+
+/* ---------- sound ---------- */
+let ctx, master, thump;
+function audio() {
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain(); master.gain.value = .75;
+    const comp = ctx.createDynamicsCompressor(), room = ctx.createConvolver(), wet = ctx.createGain();
+    const sr = ctx.sampleRate, ir = ctx.createBuffer(2, sr * 1.6, sr);
+    for (let ch = 0; ch < 2; ch++) { const d = ir.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 4); }
+    room.buffer = ir; wet.gain.value = .22;
+    master.connect(comp); master.connect(room); room.connect(wet); wet.connect(comp); comp.connect(ctx.destination);
+    thump = ctx.createBuffer(1, sr * .04, sr);
+    const d = thump.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
+  }
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  return ctx;
+}
+function startVoice(midi, vel) {
+  const c = audio(), t = c.currentTime, f = 440 * 2 ** ((midi - 69) / 12), ring = Math.max(1.2, 3.6 - (midi - 60) * .06);
+  const g = c.createGain(), lp = c.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.setValueAtTime(1800 + 5000 * vel, t); lp.frequency.exponentialRampToValueAtTime(900, t + 1.4);
+  g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.42 * vel, t + .005);
+  g.gain.exponentialRampToValueAtTime(.12 * vel, t + .35); g.gain.exponentialRampToValueAtTime(.0001, t + ring);
+  const oscs = [['triangle',1,0,.9],['triangle',1,4,.55],['sine',2,0,.3],['sine',3.01,0,.12],['sine',4.03,0,.05]].map(([type, mult, cents, amt]) => {
+    const o = c.createOscillator(), og = c.createGain();
+    o.type = type; o.frequency.value = f * mult; o.detune.value = cents; og.gain.value = amt;
+    o.connect(og); og.connect(lp); o.start(t); o.stop(t + ring + .1); return o;
+  });
+  const n = c.createBufferSource(), ng = c.createGain();
+  n.buffer = thump; ng.gain.value = .25 * vel; n.connect(ng); ng.connect(lp); n.start(t);
+  lp.connect(g); g.connect(master);
+  return { g, oscs };
+}
+function stopVoice(v) {
+  const t = ctx.currentTime;
+  v.g.gain.cancelScheduledValues(t); v.g.gain.setTargetAtTime(.0001, t, .11);
+  v.oscs.forEach(o => { try { o.stop(t + .8); } catch (e) {} });
+}
+
+/* ---------- notes: several fingers can hold one key ---------- */
+const holders = new Map(), voices = new Map(), punches = [];
+let rollTime = 0, lastNote = -9;
+const held = m => !!(holders.get(m) && holders.get(m).size);
+function noteOn(id, midi, vel = .8) {
+  let set = holders.get(midi); if (!set) holders.set(midi, set = new Set());
+  if (set.has(id)) return;
+  set.add(id); if (set.size > 1) return;
+  voices.set(midi, startVoice(midi, vel));
+  punches.push({ midi, a: rollTime, b: null, text: label(midi) });
+  if (punches.length > 80) punches.shift();
+  lastNote = performance.now() / 1000; wake();
+}
+function noteOff(id, midi) {
+  const set = holders.get(midi);
+  if (!set || !set.delete(id) || set.size) return;
+  stopVoice(voices.get(midi)); voices.delete(midi);
+  const p = punches.findLast(p => p.midi === midi && p.b === null); if (p) p.b = rollTime;
+  lastNote = performance.now() / 1000; wake();
+}
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (e.key.toLowerCase() === 'h') document.body.classList.toggle('bare');
+  const m = NUMBERED[+e.key - 1]; if (m) noteOn('kb' + e.key, m);
+});
+addEventListener('keyup', e => { const m = NUMBERED[+e.key - 1]; if (m) noteOff('kb' + e.key, m); });
+addEventListener('blur', () => holders.forEach((set, m) => [...set].forEach(id => noteOff(id, m))));
+
+/* ---------- the piano ---------- */
+let wake = () => {};
+async function buildPiano() {
+  const THREE = await import('three');
+  const { RoundedBoxGeometry } = await import('three/addons/geometries/RoundedBoxGeometry.js');
+  const { toCreasedNormals } = await import('three/addons/utils/BufferGeometryUtils.js');
+  const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js');
+  await Promise.race([Promise.all([document.fonts.load('700 80px Caveat', '123456'), document.fonts.load('80px "IM Fell Double Pica"')]), new Promise(r => setTimeout(r, 2500))]).catch(() => {});
+
+  const canvas = $('scene'), R = new THREE.WebGLRenderer({ canvas, antialias: true });
+  R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+  R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05;
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0d0704);
+  scene.environment = new THREE.PMREMGenerator(R).fromScene(new RoomEnvironment(), .06).texture;
+  scene.environmentIntensity = .26;
+
+  /* x of each key, in white-key widths, centred on the numbered keys */
+  const X = {}; let n = 0;
+  for (let m = LOW; m <= HIGH; m++) if (!isBlack(m)) X[m] = n++;
+  const shift = (X[62] + X[72]) / 2;
+  for (const m in X) X[m] -= shift;
+  const nudge = { 1:-.09, 3:.09, 6:-.12, 8:0, 10:.12 };
+  for (let m = LOW; m <= HIGH; m++) if (isBlack(m)) X[m] = X[m - 1] + .5 + nudge[m % 12];
+
+  /* walnut, painted pixel by pixel: growth rings stretched along the board, plus pores */
+  const rnd = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v);
+    return (rnd(i, j) * (1 - a) + rnd(i + 1, j) * a) * (1 - b) + (rnd(i, j + 1) * (1 - a) + rnd(i + 1, j + 1) * a) * b; };
+  function woodTexture(seed) {
+    const W = 1024, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d'), im = g.createImageData(W, H), d = im.data;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const u = x / W, v = y / H;
+      const warp = noise(u * 2.2 + seed, v * 3) * 1.5 + noise(u * 6 + seed, v * 9) * .28;
+      const ring = .5 + .5 * Math.sin((v * 5 + warp) * 15);
+      const fibre = noise(u * 14 + seed, v * 210), pore = noise(u * 34, v * 400 + seed) > .8 ? .8 : 1;
+      const t = (.3 + .3 * ring ** 1.4 + .4 * fibre) * pore, i = (y * W + x) * 4;
+      d[i] = 40 + 78 * t; d[i + 1] = 25 + 52 * t; d[i + 2] = 17 + 34 * t; d[i + 3] = 255;
+    }
+    g.putImageData(im, 0, 0);
+    const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 8;
+    tx.wrapS = tx.wrapT = THREE.MirroredRepeatWrapping; return tx;
+  }
+  const wood = (seed, o = {}) => new THREE.MeshPhysicalMaterial({ map: woodTexture(seed), roughness: .5, clearcoat: .55, clearcoatRoughness: .22, ...o });
+  const solid = (w, h, d, mat, x, y, z, r = .08) => {
+    const geo = new RoundedBoxGeometry(w, h, d, 3, r), P = geo.attributes.position, uv = geo.attributes.uv;
+    for (let i = 0; i < P.count; i++) uv.setXY(i, (P.getX(i) + x) / 13 + y * .37, (P.getY(i) + P.getZ(i)) / 6.5 + y * .21);   // same grain scale on every board
+    const me = new THREE.Mesh(geo, mat);
+    me.position.set(x, y, z); me.castShadow = me.receiveShadow = true; scene.add(me); return me;
+  };
+  const decal = (w, h, pw, ph, paint, o = {}) => {
+    const c = document.createElement('canvas'); c.width = pw; c.height = ph; paint(c.getContext('2d'), pw, ph);
+    const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 8;
+    return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tx, transparent: true, roughness: .85, ...o }));
+  };
+
+  const W = 32, MIRROR = -.35;
+  const caseWood = wood(3), panelWood = wood(8);
+  solid(W, 1.7, 1.5, caseWood, 0, -1.2, 7.35, .16);                                      // key slip
+  const fall = solid(W, 3.7, .3, wood(5, { transparent: true, opacity: .84, clearcoat: 1, clearcoatRoughness: .08, roughness: .35 }), 0, 1.95, MIRROR - .15, .05);
+  fall.castShadow = false;
+  solid(W, .42, 1.7, caseWood, 0, 3.95, -.75, .14);                                      // shelf
+  const felt = new THREE.Mesh(new THREE.BoxGeometry(W, .16, .3), new THREE.MeshStandardMaterial({ color: 0x9c1c16, roughness: 1 }));
+  felt.position.set(0, .06, -.16); felt.receiveShadow = true; scene.add(felt);
+
+  /* upper panel, built around the opening for the paper roll */
+  const OW = 8.6, OB = 5.0, OT = 9.6, PZ = -1.5;
+  solid((W - OW) / 2, 12, .6, panelWood, -(OW + W) / 4 , 10, PZ, .1);
+  solid((W - OW) / 2, 12, .6, panelWood, (OW + W) / 4, 10, PZ, .1);
+  solid(OW + .3, OB - 4, .6, panelWood, 0, (OB + 4) / 2, PZ, .1);
+  solid(OW + .3, 6.4, .6, panelWood, 0, OT + 3.2, PZ, .1);
+  const brass = new THREE.MeshStandardMaterial({ color: 0xb98d45, metalness: 1, roughness: .32 });
+  for (const y of [OB + .32, OT - .32]) {
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, OW, 32), y < 6 ? brass : new THREE.MeshStandardMaterial({ color: 0xd9c7a0, roughness: .9 }));
+    rod.rotation.z = Math.PI / 2; rod.position.set(0, y, -2.0); rod.castShadow = true; scene.add(rod);
+  }
+
+  /* the roll: every hole sits straight above the key that made it */
+  const PX = 110, rc = document.createElement('canvas'); rc.width = OW * PX; rc.height = Math.round((OT - OB) * PX);
+  const rg = rc.getContext('2d'), rtx = new THREE.CanvasTexture(rc); rtx.colorSpace = THREE.SRGBColorSpace; rtx.anisotropy = 8;
+  const paper = new THREE.Mesh(new THREE.PlaneGeometry(OW, OT - OB), new THREE.MeshStandardMaterial({ map: rtx, roughness: .95 }));
+  paper.position.set(0, (OB + OT) / 2, -2.02); paper.receiveShadow = true; scene.add(paper);
+  function drawRoll() {
+    const w = rc.width, h = rc.height, base = h - 72, SPEED = 105;
+    rg.fillStyle = '#e3d1a8'; rg.fillRect(0, 0, w, h);
+    rg.fillStyle = 'rgba(110,75,35,.13)';
+    for (let x = -5; x < 6; x++) rg.fillRect((x + OW / 2) * PX, 0, 1.5, h);
+    const off = (rollTime * SPEED) % 64;
+    rg.fillStyle = '#3a2413';
+    for (let y = -64; y < h + 64; y += 64) for (const x of [20, w - 20]) { rg.beginPath(); rg.arc(x, y - off + 64, 5, 0, 7); rg.fill(); }
+    rg.textAlign = 'center'; rg.font = '30px "IM Fell Double Pica",Georgia,serif';
+    for (const p of punches) {
+      const x = (X[p.midi] + OW / 2) * PX, top = base - (rollTime - p.a) * SPEED, bot = p.b === null ? base : base - (rollTime - p.b) * SPEED;
+      if (bot < -60) continue;
+      rg.fillStyle = '#2a170b'; rg.beginPath(); rg.roundRect(x - 13, top - 13, 26, Math.max(26, bot - top + 26), 13); rg.fill();
+      rg.fillStyle = 'rgba(94,40,22,.9)'; rg.fillText(p.text, x, top - 24);
+    }
+    rtx.needsUpdate = true;
+  }
+
+  /* keys */
+  const PIVOT = -4, LEN = 6.5, keys = new Map();
+  const whiteGeo = new RoundedBoxGeometry(.955, 1.1, LEN, 4, .07); whiteGeo.translate(0, -.55, LEN / 2 - PIVOT);
+  const side = new THREE.Shape(); side.moveTo(0, -.4); side.lineTo(4.15, -.4); side.lineTo(4.12, .12); side.quadraticCurveTo(4.0, .46, 3.72, .5); side.lineTo(0, .5); side.closePath();
+  let blackGeo = new THREE.ExtrudeGeometry(side, { depth: .38, bevelEnabled: true, bevelSize: .07, bevelThickness: .08, bevelSegments: 4, curveSegments: 10 });
+  blackGeo.rotateY(-Math.PI / 2); blackGeo.translate(.19, 0, -PIVOT); blackGeo = toCreasedNormals(blackGeo, 1);
+  const blackMat = new THREE.MeshPhysicalMaterial({ color: 0x0b0a0a, roughness: .38, clearcoat: .5, clearcoatRoughness: .25 });
+  const mirror = new THREE.Group(); mirror.scale.z = -1; mirror.position.z = 2 * MIRROR; scene.add(mirror);
+  const tapePaint = (s, r) => (g, w, h) => {
+    g.fillStyle = '#e4d6b4'; g.beginPath(); g.moveTo(8, 10);
+    for (let x = 8; x <= w - 8; x += 8) g.lineTo(x, 9 + rnd(x, r) * 7);
+    g.lineTo(w - 8, h - 12); for (let x = w - 8; x >= 8; x -= 8) g.lineTo(x, h - 9 - rnd(x, r + 9) * 7);
+    g.fill(); g.fillStyle = '#2c2560'; g.font = `700 ${h * .74}px Caveat,"Bradley Hand",cursive`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(s, w / 2, h * .53);
+  };
+  const tapes = [];
+  for (let m = LOW; m <= HIGH; m++) {
+    const black = isBlack(m), mat = black ? blackMat.clone() : new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0xefe3c8).offsetHSL(0, 0, (rnd(m, 4) - .5) * .025), roughness: .34, clearcoat: .35, clearcoatRoughness: .3 });
+    const mesh = new THREE.Mesh(black ? blackGeo : whiteGeo, mat);
+    mesh.castShadow = mesh.receiveShadow = true;
+    const g = new THREE.Group(); g.add(mesh); g.position.set(X[m], 0, PIVOT); g.userData.midi = m;
+    const i = NUMBERED.indexOf(m);
+    if (i >= 0) {
+      const t = decal(black ? .46 : .7, black ? .8 : 1.05, 180, 270, tapePaint(i + 1, i));
+      t.rotation.set(-Math.PI / 2, 0, [.05, -.03, .04, -.06, .03, -.04][i]); t.position.set(0, black ? .59 : .012, (black ? 2.75 : 5.25) - PIVOT);
+      t.receiveShadow = true; g.add(t); tapes.push(t);
+    }
+    scene.add(g);
+    const twin = new THREE.Group(); twin.position.copy(g.position); twin.add(new THREE.Mesh(mesh.geometry, mat)); mirror.add(twin);
+    mat.emissive.set(0xff9a3c); mat.emissiveIntensity = 0;
+    keys.set(m, { g, twin, mat, angle: 0, vel: 0 });
+  }
+  $('all').addEventListener('change', () => { tapes.forEach(t => t.visible = !$('all').checked); wake(); });
+
+  const sign = decal(5.4, 1.35, 1080, 270, (g, w, h) => {
+    g.fillStyle = '#f0c878'; g.font = `${h * .74}px "IM Fell Double Pica",Georgia,serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('Dhingra', w / 2, h / 2);
+  }, { metalness: .2, roughness: .45, emissive: 0x6b4312, emissiveIntensity: .0 });
+  sign.position.set(0, 2.25, MIRROR + .012); scene.add(sign);
+
+  /* one warm lamp, high on the left */
+  const lamp = new THREE.SpotLight(0xffd9a6, 1500, 60, .62, .75, 2); lamp.position.set(-8, 17, 13); lamp.target.position.set(.5, 1.5, 1);
+  lamp.castShadow = true; lamp.shadow.mapSize.set(2048, 2048); lamp.shadow.radius = 5; lamp.shadow.bias = -.0004; lamp.shadow.normalBias = .02;
+  lamp.shadow.camera.near = 8; lamp.shadow.camera.far = 40; scene.add(lamp, lamp.target);
+  const fill = new THREE.DirectionalLight(0xa9bfe0, .32); fill.position.set(10, 8, 12); scene.add(fill);
+
+  const cam = new THREE.PerspectiveCamera(34, 1, .1, 100);
+  function resize() {
+    const w = canvas.parentElement.clientWidth, h = canvas.parentElement.clientHeight;
+    R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.setSize(w, h, false);
+    cam.aspect = w / h;
+    const need = 10.6, dist = Math.max(17.5, need / (2 * Math.tan(17 * Math.PI / 180) * cam.aspect));
+    const dir = new THREE.Vector3(0, .56, .83).normalize(), look = new THREE.Vector3(0, 2.75, 1.2);
+    cam.position.copy(look).addScaledVector(dir, dist); cam.lookAt(look); cam.updateProjectionMatrix(); wake();
+  }
+
+  /* draw only while something moves, so the hand tracker gets the GPU the rest of the time */
+  let running = false, last = 0;
+  const DOWN = Math.atan(.5 / 10.5);
+  function frame(now) {
+    const t = now / 1000, dt = Math.min(.04, t - last || .016); last = t;
+    let moving = false;
+    for (const [m, k] of keys) {
+      const goal = held(m) ? DOWN : 0;
+      k.vel += ((goal - k.angle) * 2600 - k.vel * 82) * Math.min(dt, .016); k.angle += k.vel * Math.min(dt, .016);
+      if (Math.abs(goal - k.angle) < 1e-5 && Math.abs(k.vel) < 1e-4) { k.angle = goal; k.vel = 0; } else moving = true;
+      k.g.rotation.x = k.twin.rotation.x = k.angle; k.mat.emissiveIntensity = (isBlack(m) ? .035 : .13) * Math.max(0, k.angle / DOWN);
+    }
+    const rolling = voices.size > 0 || t - lastNote < 1.6;
+    if (rolling) { rollTime += dt; drawRoll(); }
+    R.render(scene, cam);
+    if (moving || rolling) requestAnimationFrame(frame); else running = false;
+  }
+  wake = () => { if (!running) { running = true; last = performance.now() / 1000; requestAnimationFrame(frame); } };
+
+  const ray = new THREE.Raycaster();
+  canvas.addEventListener('pointerdown', e => {
+    const b = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam);
+    const hit = ray.intersectObjects([...keys.values()].map(k => k.g), true)[0]; if (!hit) return;
+    const m = hit.object.parent.userData.midi; noteOn('mouse', m);
+    addEventListener('pointerup', () => noteOff('mouse', m), { once: true });
+  });
+  drawRoll(); new ResizeObserver(resize).observe(canvas.parentElement); resize();
+}
+buildPiano().catch(e => { console.error(e); $('fail').textContent = 'The piano could not load. Check your internet connection, then reload in Chrome.'; });
+
+/* ---------- camera and hand tracking ---------- */
+const video = $('video'), overlay = $('overlay'), g2 = overlay.getContext('2d');
+const MARGIN = .06, HYST = .03, TIPS = [4, 8, 12, 16, 20], fingers = new Map();
+let landmarker, lastFrame = -1;
+const say = t => $('status').textContent = t;
+$('start').addEventListener('click', async () => {
+  audio(); $('start').disabled = true;
+  try {
+    say('Asking for the camera…');
+    const stream = video.srcObject || await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: false });
+    video.srcObject = stream; await video.play();
+    say('Loading hand tracking…');
+    const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const vision = await import(base + '/vision_bundle.mjs'), files = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
+    const make = delegate => vision.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate }, runningMode: 'VIDEO', numHands: 2 });
+    try { landmarker = await make('GPU'); } catch (e) { landmarker = await make('CPU'); }
+    $('intro').hidden = true; nudge(); loop();
+  } catch (err) {
+    $('start').disabled = false;
+    say(err?.name === 'NotAllowedError' ? 'Chrome was not allowed to use the camera. Allow it in the address bar, then try again.'
+      : err?.name === 'NotFoundError' ? 'No camera found on this computer.'
+      : 'Hand tracking could not load. Check your internet connection, then try again.');
+    console.error(err);
+  }
+});
+/* controls fade out once you are playing, so they stay out of the recording */
+let idle;
+function nudge() { document.body.classList.remove('idle'); clearTimeout(idle); if (landmarker) idle = setTimeout(() => document.body.classList.add('idle'), 2500); }
+addEventListener('pointermove', nudge);
+for (const id of ['all', 'thumbs']) $(id).addEventListener('change', () => { fingers.forEach((s, f) => s.down && noteOff(f, s.midi)); fingers.clear(); $(id).blur(); });
+$('line').addEventListener('change', () => $('line').blur());
+
+function loop() {
+  requestAnimationFrame(loop);
+  if (!video.videoWidth || video.currentTime === lastFrame) return;
+  lastFrame = video.currentTime;
+  let r; try { r = landmarker.detectForVideo(video, performance.now()); } catch (e) { return; }
+  track(r.landmarks || [], r.handednesses || r.handedness || []);
+}
+function track(hands, handed) {
+  const dpr = Math.min(devicePixelRatio, 2), W = overlay.clientWidth, H = overlay.clientHeight;
+  if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) { overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr); }
+  g2.setTransform(dpr, 0, 0, dpr, 0, 0); g2.clearRect(0, 0, W, H);
+  /* the video is cropped to fill its half, so convert landmarks to what is visible */
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight), vw = video.videoWidth * s, vh = video.videoHeight * s;
+  const view = p => ({ x: ((W - vw) / 2 + (1 - p.x) * vw) / W, y: ((H - vh) / 2 + p.y * vh) / H });
+  const Z = zones(), line = $('line').value / 100, seen = new Set(), used = {}, dots = [];
+
+  hands.forEach((lm, i) => {
+    let name = handed[i]?.[0]?.categoryName || 'hand'; if (used[name]) name += i; used[name] = 1;
+    for (const tip of TIPS) {
+      if (tip === 4 && !$('thumbs').checked) continue;
+      const id = name + tip, p = view(lm[tip]); seen.add(id);
+      let f = fingers.get(id); if (!f) fingers.set(id, f = { down: false, midi: 0, y: p.y });
+      const z = Math.floor((p.x - MARGIN) / (1 - 2 * MARGIN) * Z.length);
+      if (!f.down && p.y > line && f.y <= line && Z[z]) { f.down = true; f.midi = Z[z]; noteOn(id, f.midi, .5 + .5 * Math.min(1, (p.y - f.y) * 14)); }
+      else if (f.down && p.y < line - HYST) { f.down = false; noteOff(id, f.midi); }
+      f.y = p.y; dots.push([p.x * W, p.y * H, f.down]);
+    }
+  });
+  for (const [id, f] of fingers) if (!seen.has(id)) { if (f.down) noteOff(id, f.midi); fingers.delete(id); }
+
+  /* air keys: they widen toward the viewer, like the real ones */
+  const y = line * H, x0 = MARGIN * W, kw = (W - 2 * x0) / Z.length, flare = 1.07;
+  const px = (x, t) => W / 2 + (x - W / 2) * (1 + (flare - 1) * t);
+  g2.textAlign = 'center';
+  Z.forEach((m, i) => {
+    const on = held(m), dark = isBlack(m), h = Math.min(H - y, H * (dark ? .15 : .21)) + (on ? 8 : 0), a = x0 + i * kw + 2, b = a + kw - 4;
+    const gr = g2.createLinearGradient(0, y, 0, y + h), c = dark ? '16,11,8' : '243,234,216';
+    gr.addColorStop(0, `rgba(${c},${on ? .95 : dark ? .72 : .5})`); gr.addColorStop(1, `rgba(${c},${on ? .8 : dark ? .5 : .16})`);
+    g2.fillStyle = gr; g2.beginPath(); g2.moveTo(a, y); g2.lineTo(b, y); g2.lineTo(px(b, 1), y + h); g2.lineTo(px(a, 1), y + h); g2.fill();
+    g2.font = `700 ${Math.min(44, kw * .6)}px Caveat,cursive`; g2.fillStyle = on && !dark ? '#2c2560' : '#fff';
+    g2.shadowColor = on ? 'transparent' : 'rgba(0,0,0,.7)'; g2.shadowBlur = 6; g2.fillText(label(m), (a + b) / 2, y + h * .62); g2.shadowBlur = 0;
+  });
+  g2.fillStyle = '#a3261e'; g2.fillRect(x0, y - 3, W - 2 * x0, 6);
+  for (const [x, yy, down] of dots) { g2.beginPath(); g2.arc(x, yy, down ? 10 : 6, 0, 7); g2.fillStyle = down ? '#a3261e' : '#f3ead8'; g2.fill(); g2.lineWidth = 2; g2.strokeStyle = down ? '#f3ead8' : 'rgba(0,0,0,.45)'; g2.stroke(); }
+}
+</script>
+</body>
+</html>
