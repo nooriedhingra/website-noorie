@@ -371,7 +371,7 @@ start();   // ask for the camera as soon as the page opens
 /* controls fade out once you are playing, so they stay out of the recording */
 let idle;
 function nudge() { document.body.classList.remove('idle'); clearTimeout(idle); if (landmarker) idle = setTimeout(() => document.body.classList.add('idle'), 2500); }
-addEventListener('pointermove', nudge);
+for (const ev of ['pointermove', 'pointerdown']) addEventListener(ev, nudge);
 for (const id of ['all', 'thumbs']) $(id).addEventListener('change', () => { fingers.forEach((s, f) => s.down && noteOff(f, s.midi)); fingers.clear(); $(id).blur(); });
 $('line').addEventListener('change', () => $('line').blur());
 

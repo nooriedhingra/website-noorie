@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>air harmonium</title>
+<link rel="icon" href="icon.png" type="image/png" sizes="180x180">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text x='50' y='54' font-size='88' text-anchor='middle' dominant-baseline='central'>🪗</text></svg>" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="description" content="play harmonium in the air with your camera">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=IM+Fell+Double+Pica:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Same family as /piano: camera on one side, the instrument from the player's seat on the other. */
+:root{color-scheme:dark;--dark:#150d08;--ivory:#f3ead8;--dim:#bba78d;--felt:#a3261e;--sans:"Inter",system-ui,sans-serif}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--dark);color:var(--ivory);font:15px/1.5 var(--sans);overflow:hidden}
+button,input,select{font:inherit}
+:focus-visible{outline:2px solid var(--ivory);outline-offset:3px}
+main{height:100%;display:grid;grid-template-columns:1.15fr 1fr}
+@media (max-width:760px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
+section{position:relative;overflow:hidden;min-width:0;min-height:0}
+#video,#overlay,#scene{position:absolute;inset:0;width:100%;height:100%;display:block}
+#video{object-fit:cover;transform:scaleX(-1);filter:sepia(.14) saturate(.92) contrast(1.04)}
+#overlay{pointer-events:none}
+#scene{touch-action:none}
+#intro{position:absolute;left:26px;right:26px;bottom:84px;max-width:400px;z-index:2}
+#intro h1{font:500 17px/1.5 var(--sans);margin:0 0 8px;text-wrap:balance}
+#start{background:var(--ivory);color:#22150c;border:0;border-radius:4px;padding:9px 16px;font-weight:500;cursor:pointer}
+#start:hover{background:#fff}
+#status{min-height:1.5em;margin-top:8px;color:var(--dim)}
+#tap{position:absolute;top:22px;left:26px;z-index:2;font-weight:500;text-shadow:0 1px 8px #000;pointer-events:none}
+#bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
+#bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
+#bar input{accent-color:var(--felt)}#line{width:100px}
+#bar select{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
+.idle #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
+.idle{cursor:none}
+#fail{position:absolute;inset:auto 26px 26px;color:var(--dim)}
+@media (max-width:760px){#intro{bottom:92px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+  <section id="you">
+    <video id="video" playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div id="intro">
+      <h1>pump with your left hand, play with your right, and music will come out :)</h1>
+      <button id="start" hidden>try again</button>
+      <div id="status" role="status"></div>
+    </div>
+    <div id="tap" hidden></div>
+    <div id="bar">
+      <label for="line">line height <input type="range" id="line" min="30" max="88" value="58"></label>
+      <label for="scale">scale <select id="scale">
+        <option value="0 2 4 5 7 9 10 12">khamaj</option>
+        <option value="0 2 4 5 7 9 11 12">bilawal</option>
+        <option value="0 2 4 6 7 9 11 12">kalyan</option>
+        <option value="0 2 3 5 7 9 10 12">kafi</option>
+        <option value="0 2 3 5 7 8 10 12">asavari</option>
+        <option value="0 1 4 5 7 8 11 12">bhairav</option>
+        <option value="0 1 3 5 7 8 10 12">bhairavi</option>
+      </select></label>
+      <label for="drone"><input type="checkbox" id="drone"> drone</label>
+      <label for="thumbs"><input type="checkbox" id="thumbs"> thumbs too</label>
+    </div>
+  </section>
+  <section>
+    <canvas id="scene" aria-label="Harmonium. Click a key, or press 1 to 8 to play and space to pump."></canvas>
+    <div id="fail"></div>
+  </section>
+</main>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+const $ = id => document.getElementById(id);
+const LOW = 60, HIGH = 83, SA = 62;                       // two octaves, sa on D
+const SARGAM = ['sa','re','ga','ma','pa','dha','ni','sa'];
+const isBlack = m => [1,3,6,8,10].includes(m % 12);
+let notes = [];
+const readScale = () => notes = $('scale').value.split(' ').map(n => SA + +n);
+readScale();
+
+/* ---------- air: pumping fills it, open reeds drain it, and it sets how loud everything is ---------- */
+let air = 0, flapGoal = .12, breath = 0, lastPump = -9;
+const now = () => performance.now() / 1000;
+function pump(amount) { air = Math.min(1, air + amount); breath = Math.min(1, breath + amount * 3); lastPump = now(); wake(); }
+let strokeTimer;
+function stroke() {                                        // one full push for the space bar and mouse
+  flapGoal = 1; clearTimeout(strokeTimer); pump(.12);
+  strokeTimer = setTimeout(() => { flapGoal = .05; pump(.26); }, 230);
+}
+let tickAt = now();
+setInterval(() => {
+  const t = now(), dt = Math.min(1, t - tickAt); tickAt = t;
+  const open = voices.size + (droneOn ? .7 : 0);
+  if ([...holders.values()].some(s => s.has('mouse')) && air < .4 && t - lastPump > .5) stroke();
+  const before = air;
+  air = Math.max(0, air - dt * (.03 + .1 * open)); breath *= Math.exp(-dt * 6);
+  if (t - lastPump > 1) flapGoal += (.12 - flapGoal) * dt * .8;
+  if (ctx) {
+    const a = ctx.currentTime, p = Math.min(1, air / .32), loud = p * p * (3 - 2 * p);
+    bellows.gain.setTargetAtTime(loud * (.8 + .2 * air), a, .05);
+    tone.frequency.setTargetAtTime(700 + 2900 * loud + 900 * breath, a, .06);
+    hiss.gain.setTargetAtTime(.012 * breath, a, .05);
+  }
+  if (before !== air || breath > .01) wake();
+  hint();
+}, 30);
+
+/* ---------- sound: two banks of free reeds in a wooden box ---------- */
+let ctx, bellows, tone, hiss, reed, clack, hush;
+/* iPhones mute web audio when the ring switch is on silent, unless the page says it is a media player */
+function loudOnSilent() {
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} return; }
+  if (hush || !/iP(hone|ad|od)/.test(navigator.userAgent)) return;
+  const wav = new DataView(new ArrayBuffer(44 + 8000)), put = (o, t) => [...t].forEach((c, i) => wav.setUint8(o + i, c.charCodeAt(0)));   // older iOS: a silent looping clip does the same
+  put(0, 'RIFF'); wav.setUint32(4, 8036, true); put(8, 'WAVEfmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+  wav.setUint32(24, 8000, true); wav.setUint32(28, 16000, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true); put(36, 'data'); wav.setUint32(40, 8000, true);
+  hush = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }))); hush.loop = true; hush.play().catch(() => { hush = null; });
+}
+function audio() {
+  loudOnSilent();
+  if (!ctx) {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const sr = ctx.sampleRate, noise = (sec, pow) => { const b = ctx.createBuffer(2, sr * sec, sr); for (let ch = 0; ch < 2; ch++) { const d = b.getChannelData(ch); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (pow ? (1 - i / d.length) ** pow : 1); } return b; };
+    const filt = (type, f, q, g) => { const n = ctx.createBiquadFilter(); n.type = type; n.frequency.value = f; n.Q.value = q; n.gain.value = g || 0; return n; };
+    const h = [0, 1, .62, .7, .42, .46, .28, .3, .17, .19, .11, .12, .07, .07, .04, .04];
+    reed = ctx.createPeriodicWave(new Float32Array(h.length), new Float32Array(h));
+    bellows = ctx.createGain(); bellows.gain.value = 0;
+    tone = filt('lowpass', 700, .5);
+    const box = filt('peaking', 420, 1.1, 4), nose = filt('peaking', 1250, 1.6, 5), cut = filt('highpass', 110, .6);
+    const comp = ctx.createDynamicsCompressor(), room = ctx.createConvolver(), wet = ctx.createGain(), out = ctx.createGain();
+    room.buffer = noise(1.5, 4); wet.gain.value = .16; out.gain.value = .85;
+    bellows.connect(tone); tone.connect(box); box.connect(nose); nose.connect(cut); cut.connect(comp); cut.connect(room); room.connect(wet); wet.connect(comp); comp.connect(out); out.connect(ctx.destination);
+    hiss = ctx.createGain(); hiss.gain.value = 0;
+    const wind = ctx.createBufferSource(), band = filt('bandpass', 900, .6); wind.buffer = noise(2); wind.loop = true; wind.connect(band); band.connect(hiss); hiss.connect(comp); wind.start();
+    clack = noise(.03, 3);
+    if ($('drone').checked) setDrone(true);
+  }
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  return ctx;
+}
+/* iOS only unlocks sound on a finished tap, and pauses it for camera prompts, calls and app switches */
+for (const ev of ['touchend', 'click']) addEventListener(ev, () => audio(), { passive: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx) audio(); });
+function startReed(midi, level = .2) {
+  const c = audio(), t = c.currentTime, g = c.createGain(), f = 440 * 2 ** ((midi - 69) / 12);
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(level, t + .045); g.connect(bellows);
+  const oscs = [[1, -2, .62], [1, 5, .4], [.5, 1, .34]].map(([mult, cents, amt]) => {
+    const o = c.createOscillator(), og = c.createGain(); o.setPeriodicWave(reed); o.frequency.value = f * mult; o.detune.value = cents; og.gain.value = amt;
+    o.connect(og); og.connect(g); o.start(t); return o;
+  });
+  return { g, oscs };
+}
+function stopReed(v) {
+  const t = ctx.currentTime; v.g.gain.cancelScheduledValues(t); v.g.gain.setTargetAtTime(0, t, .03);
+  v.oscs.forEach(o => o.stop(t + .3));
+}
+let droneOn = false, droneReeds = [];
+function setDrone(on) {
+  droneOn = on; droneReeds.forEach(stopReed); droneReeds = [];
+  if (on && ctx) droneReeds = [startReed(SA - 12, .1), startReed(SA - 5, .07)];
+  wake();
+}
+$('drone').addEventListener('change', () => { audio(); setDrone($('drone').checked); $('drone').blur(); });
+
+/* ---------- notes: several fingers can hold one key ---------- */
+const holders = new Map(), voices = new Map();
+const held = m => !!holders.get(m)?.size;
+function noteOn(id, midi) {
+  let set = holders.get(midi); if (!set) holders.set(midi, set = new Set());
+  if (set.has(id)) return;
+  set.add(id); if (set.size > 1) return;
+  const inAir = !/^(mouse|kb)/.test(id), locked = inAir && audio().state !== 'running';
+  voices.set(midi, locked ? null : startReed(midi));
+  if (!locked) { const s = ctx.createBufferSource(), g = ctx.createGain(); s.buffer = clack; g.gain.value = .03; s.connect(g); g.connect(ctx.destination); s.start(); }
+  wake();
+}
+function noteOff(id, midi) {
+  const set = holders.get(midi);
+  if (!set || !set.delete(id) || set.size) return;
+  if (voices.get(midi)) stopReed(voices.get(midi)); voices.delete(midi); wake();
+}
+const letGo = () => holders.forEach((set, m) => [...set].forEach(id => noteOff(id, m)));
+const kbHeld = {};
+addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select')) return;
+  if (e.key.toLowerCase() === 'h') document.body.classList.toggle('bare');
+  if (e.key === ' ' && !e.target.matches('button,input')) { e.preventDefault(); audio(); stroke(); }
+  const m = notes[+e.key - 1]; if (m) { kbHeld[e.key] = m; noteOn('kb' + e.key, m); }
+});
+addEventListener('keyup', e => { const m = kbHeld[e.key]; if (m) { noteOff('kb' + e.key, m); delete kbHeld[e.key]; } });
+addEventListener('blur', letGo);
+
+let landmarker;
+function hint() {
+  const live = landmarker && $('intro').hidden, muted = live && ctx?.state !== 'running', dry = live && voices.size && air < .06;
+  const text = muted ? 'tap anywhere for sound' : dry ? 'out of air, pump with your left hand' : '';
+  if ($('tap').textContent !== text) $('tap').textContent = text;
+  $('tap').hidden = !text;
+}
+
+/* ---------- the harmonium ---------- */
+let wake = () => {}, retape = () => {};
+async function buildHarmonium() {
+  const THREE = await import('three');
+  const { RoundedBoxGeometry } = await import('three/addons/geometries/RoundedBoxGeometry.js');
+  const { toCreasedNormals } = await import('three/addons/utils/BufferGeometryUtils.js');
+  const { RoomEnvironment } = await import('three/addons/environments/RoomEnvironment.js');
+  await Promise.race([Promise.all([document.fonts.load('700 80px Caveat', 'sa'), document.fonts.load('80px "IM Fell Double Pica"')]), new Promise(r => setTimeout(r, 2500))]).catch(() => {});
+
+  const canvas = $('scene'), R = new THREE.WebGLRenderer({ canvas, antialias: true });
+  R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap;
+  R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.05;
+  const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0d0704);
+  scene.environment = new THREE.PMREMGenerator(R).fromScene(new RoomEnvironment(), .06).texture;
+  scene.environmentIntensity = .26;
+
+  const X = {}; let n = 0;
+  for (let m = LOW; m <= HIGH; m++) if (!isBlack(m)) X[m] = n++ - 6.5;
+  const nudge = { 1:-.09, 3:.09, 6:-.12, 8:0, 10:.12 };
+  for (let m = LOW; m <= HIGH; m++) if (isBlack(m)) X[m] = X[m - 1] + .5 + nudge[m % 12];
+
+  /* walnut, painted pixel by pixel */
+  const rnd = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+  const noise = (x, y) => { const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, a = u * u * (3 - 2 * u), b = v * v * (3 - 2 * v);
+    return (rnd(i, j) * (1 - a) + rnd(i + 1, j) * a) * (1 - b) + (rnd(i, j + 1) * (1 - a) + rnd(i + 1, j + 1) * a) * b; };
+  const paintTexture = (W, H, px) => {
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'), im = g.createImageData(W, H);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const [r, gr, b] = px(x / W, y / H), i = (y * W + x) * 4; im.data[i] = r; im.data[i + 1] = gr; im.data[i + 2] = b; im.data[i + 3] = 255; }
+    g.putImageData(im, 0, 0); const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 8; tx.wrapS = tx.wrapT = THREE.MirroredRepeatWrapping; return tx;
+  };
+  const wood = seed => new THREE.MeshPhysicalMaterial({ roughness: .5, clearcoat: .55, clearcoatRoughness: .22, map: paintTexture(1024, 512, (u, v) => {
+    const warp = noise(u * 2.2 + seed, v * 3) * 1.5 + noise(u * 6 + seed, v * 9) * .28, ring = .5 + .5 * Math.sin((v * 5 + warp) * 15);
+    const t = (.3 + .3 * ring ** 1.4 + .4 * noise(u * 14 + seed, v * 210)) * (noise(u * 34, v * 400 + seed) > .8 ? .8 : 1);
+    return [40 + 78 * t, 25 + 52 * t, 17 + 34 * t];
+  }) });
+  const board = (w, h, d, mat, x, y, z, r = .08, parent = scene) => {
+    const geo = new RoundedBoxGeometry(w, h, d, 3, r), P = geo.attributes.position, uv = geo.attributes.uv;
+    for (let i = 0; i < P.count; i++) uv.setXY(i, (P.getX(i) + x) / 13 + y * .37, (P.getY(i) + P.getZ(i) + z) / 6.5 + y * .21);
+    const me = new THREE.Mesh(geo, mat); me.position.set(x, y, z); me.castShadow = me.receiveShadow = true; parent.add(me); return me;
+  };
+  const decal = (w, h, pw, ph, paint, o = {}) => {
+    const c = document.createElement('canvas'); c.width = pw; c.height = ph; paint(c.getContext('2d'), pw, ph);
+    const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace; tx.anisotropy = 8;
+    const me = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tx, transparent: true, roughness: .85, ...o })); me.receiveShadow = true; return me;
+  };
+
+  /* case. keys run z 0 to 4.7, reed box behind them, bellows behind that */
+  const W = 16.2, FLOOR = -3.5, BACK = -5.6, TOP = 1.35, FRONT = 5.7;
+  const dark = wood(3), panel = wood(8);
+  board(W, 2.3, FRONT - BACK, dark, 0, FLOOR + 1.15, (FRONT + BACK) / 2, .14);                 // lower case
+  for (const s of [-1, 1]) board(1, 3, FRONT - .02, dark, s * (W / 2 - .5), -.55, FRONT / 2 - .02, .14);  // cheeks
+  board(14.2, 1.1, .82, dark, 0, -.72, 5.26, .12);                                          // rail in front of the keys
+  board(W, 2.7, -.3 - BACK, panel, 0, TOP - 1.35, (BACK - .3) / 2, .14);                      // reed box
+  const felt = new THREE.Mesh(new THREE.BoxGeometry(14.1, .16, .3), new THREE.MeshStandardMaterial({ color: 0x9c1c16, roughness: 1 }));
+  felt.position.set(0, .06, -.14); felt.receiveShadow = true; scene.add(felt);
+  const flat = (me, x, y, z) => { me.rotation.x = -Math.PI / 2; me.position.set(x, y, z); scene.add(me); return me; };
+  /* jali: pierced wood over brass mesh, where the sound comes out */
+  const jali = (g, w, h) => {
+    g.fillStyle = '#120a06'; g.beginPath(); g.roundRect(0, 0, w, h, 26); g.fill();
+    g.save(); g.clip(); g.strokeStyle = 'rgba(196,150,78,.55)'; g.lineWidth = 1.5;
+    for (let i = -h; i < w; i += 9) { g.beginPath(); g.moveTo(i, 0); g.lineTo(i + h, h); g.moveTo(i + h, 0); g.lineTo(i, h); g.stroke(); }
+    const s = h / 3; g.strokeStyle = '#5d3b24'; g.lineWidth = 13;
+    for (let y = 0; y <= 3; y++) for (let x = 0; x <= Math.ceil(w / s); x++) { g.beginPath(); g.arc(x * s, y * s, s * .7, 0, 7); g.stroke(); }
+    g.restore(); g.strokeStyle = '#2b190e'; g.lineWidth = 14; g.beginPath(); g.roundRect(7, 7, w - 14, h - 14, 22); g.stroke();
+  };
+  for (const s of [-1, 1]) flat(decal(6.3, 2.05, 1008, 328, jali, { roughness: .6 }), s * 3.75, TOP + .012, -4.0);
+  flat(decal(5, 1.3, 1000, 260, (g, w, h) => {
+    g.fillStyle = '#f0c878'; g.font = `${h * .8}px "IM Fell Double Pica",Georgia,serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('Dhingra', w / 2, h / 2);
+  }, { metalness: .2, roughness: .45 }), 0, TOP + .012, -1.7);
+
+  /* stops on the front. the middle one is the drone, and it really pulls out */
+  const bone = new THREE.MeshPhysicalMaterial({ color: 0xefe3c8, roughness: .3, clearcoat: .5 }), brass = new THREE.MeshStandardMaterial({ color: 0xb98d45, metalness: 1, roughness: .32 });
+  const stops = [];
+  for (let i = -3; i <= 3; i++) {
+    const g = new THREE.Group(), stem = new THREE.Mesh(new THREE.CylinderGeometry(.13, .13, 1.6, 16), brass), knob = new THREE.Mesh(new THREE.SphereGeometry(.36, 24, 18), bone), ring = new THREE.Mesh(new THREE.CylinderGeometry(.3, .3, .06, 24), brass);
+    stem.rotation.x = ring.rotation.x = Math.PI / 2; stem.position.z = -.6; knob.position.z = .3; knob.scale.z = .75;
+    for (const p of [stem, knob]) { p.castShadow = true; g.add(p); }
+    ring.position.set(i * 1.9, -2.15, FRONT + .02); scene.add(ring);
+    g.position.set(i * 1.9, -2.15, FRONT); scene.add(g); stops.push(g);
+  }
+  const droneStop = stops[3]; droneStop.userData.drone = true;
+
+  /* bellows: leaves hinged along the bottom back edge, opening away from the player */
+  const BW = 14.6, LEAVES = 7, HY = FLOOR + .25, HZ = BACK - .15, RAD = TOP - HY - .1, SEG = LEAVES * 2;
+  const pleats = new THREE.BufferGeometry(); pleats.setAttribute('position', new THREE.BufferAttribute(new Float32Array(SEG * 12 * 3), 3));
+  const tint = new Float32Array(SEG * 12 * 3);                                             // folds: red cloth, darker in the creases
+  for (let j = 0; j < SEG; j++) for (let v = 0; v < 12; v++) { const c = (j % 2 ? [0, 1, 3, 6, 10] : [2, 4, 5, 7, 9]).includes(v) ? .16 : 1; tint.set([c, c, c], (j * 12 + v) * 3); }
+  pleats.setAttribute('color', new THREE.BufferAttribute(tint, 3));
+  const cloth = new THREE.Mesh(pleats, new THREE.MeshStandardMaterial({ color: 0xa3261e, vertexColors: true, roughness: .82, side: THREE.DoubleSide })); cloth.castShadow = cloth.receiveShadow = true; cloth.frustumCulled = false; scene.add(cloth);
+  const flap = new THREE.Group(); flap.position.set(0, HY, HZ); scene.add(flap);
+  board(BW + .7, RAD + .25, .42, dark, 0, RAD / 2 + .06, -.24, .12, flap);
+  const grip = new THREE.Mesh(new THREE.CapsuleGeometry(.2, 2.3, 8, 18), brass); grip.rotation.z = Math.PI / 2; grip.position.set(-3.6, RAD + .38, -.24); grip.castShadow = true; flap.add(grip);
+  function foldBellows(open) {
+    const th = .1 + open * .78, P = pleats.attributes.position; let k = 0;
+    const at = (x, j) => { const a = th * j / SEG, r = RAD - (j % 2 ? .62 : 0); return [x, HY + Math.cos(a) * r, HZ - Math.sin(a) * r]; };
+    const put = p => P.setXYZ(k++, ...p), hw = BW / 2;
+    for (let j = 0; j < SEG; j++) {
+      const sq = j % 2 ? .3 : 0, sq2 = j % 2 ? 0 : .3, a = at(-hw + sq, j), b = at(hw - sq, j), c = at(-hw + sq2, j + 1), d = at(hw - sq2, j + 1);
+      [a, b, c, b, d, c].forEach(put); [a, c, [-hw, HY, HZ]].forEach(put); [d, b, [hw, HY, HZ]].forEach(put);
+    }
+    P.needsUpdate = true; pleats.computeVertexNormals(); flap.rotation.x = -th;
+  }
+
+  /* white cotton sheet under it, like at a baithak */
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(90, 90), new THREE.MeshStandardMaterial({ roughness: 1, map: paintTexture(512, 512, (u, v) => {
+    const f = noise(u * 5 + v * 3, v * 4) * .6 + noise(u * 13, v * 11 + u * 6) * .25 + rnd(u * 512, v * 512) * .15, t = 140 + 46 * f; return [t, t * .88, t * .7]; }) }));
+  sheet.material.map.repeat.set(3, 3); sheet.rotation.x = -Math.PI / 2; sheet.position.y = FLOOR; sheet.receiveShadow = true; scene.add(sheet);
+
+  /* keys */
+  const PIVOT = -4, LEN = 4.72, DOWN = Math.atan(.42 / 8.7), keys = new Map();
+  const whiteGeo = new RoundedBoxGeometry(.955, .95, LEN, 4, .07); whiteGeo.translate(0, -.475, LEN / 2 - PIVOT);
+  const side = new THREE.Shape(); side.moveTo(0, -.4); side.lineTo(2.95, -.4); side.lineTo(2.92, .12); side.quadraticCurveTo(2.82, .44, 2.6, .48); side.lineTo(0, .48); side.closePath();
+  let blackGeo = new THREE.ExtrudeGeometry(side, { depth: .38, bevelEnabled: true, bevelSize: .07, bevelThickness: .08, bevelSegments: 4, curveSegments: 10 });
+  blackGeo.rotateY(-Math.PI / 2); blackGeo.translate(.19, 0, -PIVOT); blackGeo = toCreasedNormals(blackGeo, 1);
+  for (let m = LOW; m <= HIGH; m++) {
+    const black = isBlack(m), mat = black ? new THREE.MeshPhysicalMaterial({ color: 0x0b0a0a, roughness: .38, clearcoat: .5, clearcoatRoughness: .25 })
+      : new THREE.MeshPhysicalMaterial({ color: new THREE.Color(0xefe3c8).offsetHSL(0, 0, (rnd(m, 4) - .5) * .025), roughness: .34, clearcoat: .35, clearcoatRoughness: .3 });
+    mat.emissive.set(0xff9a3c); mat.emissiveIntensity = 0;
+    const mesh = new THREE.Mesh(black ? blackGeo : whiteGeo, mat); mesh.castShadow = mesh.receiveShadow = true;
+    const g = new THREE.Group(); g.add(mesh); g.position.set(X[m], 0, PIVOT); g.userData.midi = m; scene.add(g);
+    keys.set(m, { g, mat, angle: 0, vel: 0, black });
+  }
+  let tapes = [];
+  retape = () => {
+    tapes.forEach(t => { t.parent.remove(t); t.material.map.dispose(); t.material.dispose(); t.geometry.dispose(); });
+    tapes = notes.map((m, i) => {
+      const k = keys.get(m), w = k.black ? .5 : .84, h = k.black ? .62 : .82;
+      const t = decal(w, h, 220, Math.round(220 * h / w), (g, pw, ph) => {
+        g.fillStyle = '#e4d6b4'; g.beginPath(); g.moveTo(6, 10); for (let x = 6; x <= pw - 6; x += 8) g.lineTo(x, 7 + rnd(x, i) * 7);
+        g.lineTo(pw - 6, ph - 10); for (let x = pw - 6; x >= 6; x -= 8) g.lineTo(x, ph - 7 - rnd(x, i + 9) * 7); g.fill();
+        g.fillStyle = '#2c2560'; g.font = `700 ${SARGAM[i].length > 2 ? 118 : 148}px Caveat,"Bradley Hand",cursive`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(SARGAM[i], pw / 2, ph * .5);
+      });
+      t.rotation.set(-Math.PI / 2, 0, [.05, -.03, .04, -.06, .03, -.04, .05, -.02][i]); t.position.set(0, k.black ? .57 : .012, (k.black ? 1.95 : 3.95) - PIVOT); k.g.add(t); return t;
+    });
+    wake();
+  };
+  retape();
+
+  const lamp = new THREE.SpotLight(0xffd9a6, 2500, 80, .5, .8, 2); lamp.position.set(-10, 21, 12); lamp.target.position.set(.3, 0, -.6);
+  lamp.castShadow = true; lamp.shadow.mapSize.set(2048, 2048); lamp.shadow.radius = 5; lamp.shadow.bias = -.0004; lamp.shadow.normalBias = .02;
+  lamp.shadow.camera.near = 8; lamp.shadow.camera.far = 50; scene.add(lamp, lamp.target);
+  const fill = new THREE.DirectionalLight(0xa9bfe0, .32); fill.position.set(10, 8, 12); scene.add(fill);
+
+  const cam = new THREE.PerspectiveCamera(30, 1, .1, 120);
+  function resize() {
+    const w = canvas.parentElement.clientWidth, h = canvas.parentElement.clientHeight, tan = Math.tan(15 * Math.PI / 180);
+    R.setPixelRatio(Math.min(devicePixelRatio, 2)); R.setSize(w, h, false); cam.aspect = w / h;
+    const dist = Math.max(15.4 / (2 * tan), 18.2 / (2 * tan * cam.aspect)) + 1.6;
+    const look = new THREE.Vector3(0, -.6, -1.7); cam.position.copy(look).addScaledVector(new THREE.Vector3(0, .8, .72).normalize(), dist); cam.lookAt(look); cam.updateProjectionMatrix(); wake();
+  }
+
+  let running = false, last = 0, open = .12, openVel = 0;
+  function frame(ms) {
+    const t = ms / 1000, dt = Math.min(.016, t - last || .016); last = t; let moving = false;
+    for (const [m, k] of keys) {
+      const goal = held(m) ? DOWN : 0;
+      k.vel += ((goal - k.angle) * 2600 - k.vel * 82) * dt; k.angle += k.vel * dt;
+      if (Math.abs(goal - k.angle) < 1e-5 && Math.abs(k.vel) < 1e-4) { k.angle = goal; k.vel = 0; } else moving = true;
+      k.g.rotation.x = k.angle; k.mat.emissiveIntensity = (k.black ? .035 : .13) * Math.max(0, k.angle / DOWN);
+    }
+    openVel += ((flapGoal - open) * 190 - openVel * 24) * dt; open = Math.max(0, Math.min(1.05, open + openVel * dt)); foldBellows(open);
+    const pull = FRONT + (droneOn ? .75 : 0) - droneStop.position.z; droneStop.position.z += pull * .2;
+    if (Math.abs(flapGoal - open) > .002 || Math.abs(openVel) > .01 || Math.abs(pull) > .004) moving = true;
+    R.render(scene, cam);
+    if (moving) requestAnimationFrame(frame); else running = false;
+  }
+  wake = () => { if (!running) { running = true; last = now(); requestAnimationFrame(frame); } };
+
+  const ray = new THREE.Raycaster();
+  canvas.addEventListener('pointerdown', e => {
+    const b = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam);
+    const hit = ray.intersectObjects([...[...keys.values()].map(k => k.g), ...stops, flap, cloth], true)[0]; if (!hit) return;
+    const o = hit.object, g = o.parent;
+    if (g.userData.midi) { const m = g.userData.midi; if (air < .5) stroke(); noteOn('mouse', m); for (const ev of ['pointerup', 'pointercancel']) addEventListener(ev, () => noteOff('mouse', m), { once: true }); }
+    else if (g.userData.drone) $('drone').click();
+    else if (g === flap || o === cloth) stroke();
+  });
+  new ResizeObserver(resize).observe(canvas.parentElement); resize();
+}
+buildHarmonium().catch(e => { console.error(e); $('fail').textContent = "the harmonium didn't load. refresh, or try another browser"; });
+
+/* ---------- camera and hand tracking ---------- */
+const video = $('video'), overlay = $('overlay'), g2 = overlay.getContext('2d');
+const KEY0 = .35, KEY1 = .975, HYST = .03, TIPS = [4, 8, 12, 16, 20], fingers = new Map(), roles = {}, pumps = {};
+let lastFrame = -1;
+const say = t => $('status').textContent = t;
+async function start() {
+  audio(); $('start').hidden = true;
+  try {
+    say('say yes to the camera thing');
+    const stream = video.srcObject || await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: false });
+    video.srcObject = stream; await video.play(); audio();
+    say('one sec, finding your hands');
+    const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const vision = await import(base + '/vision_bundle.mjs'), files = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
+    const make = delegate => vision.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate }, runningMode: 'VIDEO', numHands: 2 });
+    try { landmarker = await make('GPU'); } catch (e) { landmarker = await make('CPU'); }
+    $('intro').hidden = true; nudge(); loop();
+  } catch (err) {
+    $('start').hidden = false;
+    say(err?.name !== 'NotFoundError' && !video.srcObject ? 'your browser blocked the camera. allow it for this site and try again'
+      : err?.name === 'NotFoundError' ? "can't find a camera on this thing"
+      : "hand tracking didn't load. check your wifi and try again");
+    console.error(err);
+  }
+}
+$('start').addEventListener('click', start);
+start();
+let idle;
+function nudge() { document.body.classList.remove('idle'); clearTimeout(idle); if (landmarker) idle = setTimeout(() => document.body.classList.add('idle'), 2500); }
+for (const ev of ['pointermove', 'pointerdown']) addEventListener(ev, nudge);
+const dropFingers = () => { fingers.forEach((s, f) => s.down && noteOff(f, s.midi)); fingers.clear(); };
+$('thumbs').addEventListener('change', () => { dropFingers(); $('thumbs').blur(); });
+$('scale').addEventListener('change', () => { dropFingers(); letGo(); readScale(); retape(); $('scale').blur(); });
+$('line').addEventListener('change', () => $('line').blur());
+
+function loop() {
+  requestAnimationFrame(loop);
+  if (!video.videoWidth || video.currentTime === lastFrame) return;
+  lastFrame = video.currentTime;
+  let r; try { r = landmarker.detectForVideo(video, performance.now()); } catch (e) { return; }
+  track(r.landmarks || [], r.handednesses || r.handedness || []);
+}
+
+/* left hand: any back and forth counts (side to side, up and down, or toward the camera). the bellows follow whichever way it moves most */
+function pumpHand(name, v) {
+  let p = pumps[name]; const t = now();
+  if (!p || t - p.t > .7) { pumps[name] = { v, mean: [...v], span: [.05, .05, .05], t }; return; }
+  const next = v.map((x, i) => p.v[i] + (x - p.v[i]) * .55), step = Math.hypot(...next.map((x, i) => x - p.v[i]));
+  p.v = next; p.t = t;
+  p.mean = p.mean.map((m, i) => m + (next[i] - m) * .03);
+  p.span = p.span.map((s, i) => Math.max(.04, s * .985, Math.abs(next[i] - p.mean[i])));
+  if (step < .004) return;
+  const i = p.span.indexOf(Math.max(...p.span)), d = (next[i] - p.mean[i]) / p.span[i];
+  clearTimeout(strokeTimer); flapGoal = Math.max(0, Math.min(1, .5 + (i === 0 ? -d : d) * .5));
+  pump(Math.min(.12, step * 1.5));
+}
+function track(hands, handed) {
+  const dpr = Math.min(devicePixelRatio, 2), W = overlay.clientWidth, H = overlay.clientHeight;
+  if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) { overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr); }
+  g2.setTransform(dpr, 0, 0, dpr, 0, 0); g2.clearRect(0, 0, W, H);
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight), vw = video.videoWidth * s, vh = video.videoHeight * s;
+  const view = p => ({ x: ((W - vw) / 2 + (1 - p.x) * vw) / W, y: ((H - vh) / 2 + p.y * vh) / H });
+  const line = $('line').value / 100, seen = new Set(), used = {}, dots = []; let palm = null;
+
+  hands.forEach((lm, i) => {
+    let name = handed[i]?.[0]?.categoryName || 'hand'; if (used[name]) name += i; used[name] = 1;
+    const c = view(lm[9]), w = view(lm[0]);
+    roles[name] = c.x < .29 ? 'pump' : c.x > .36 ? 'keys' : roles[name] || 'keys';      // decided by where the hand is
+    if (roles[name] === 'pump') { palm = c; pumpHand(name, [c.x * W / H, c.y, Math.hypot((c.x - w.x) * W / H, c.y - w.y) * 1.6]); return; }
+    for (const tip of TIPS) {
+      if (tip === 4 && !$('thumbs').checked) continue;
+      const id = name + tip, p = view(lm[tip]); seen.add(id);
+      let f = fingers.get(id); if (!f) fingers.set(id, f = { down: false, midi: 0, y: p.y });
+      const z = Math.floor((p.x - KEY0) / (KEY1 - KEY0) * notes.length);
+      if (!f.down && p.y > line && f.y <= line && notes[z]) { f.down = true; f.midi = notes[z]; noteOn(id, f.midi); }
+      else if (f.down && p.y < line - HYST) { f.down = false; noteOff(id, f.midi); }
+      f.y = p.y; dots.push([p.x * W, p.y * H, f.down]);
+    }
+  });
+  for (const [id, f] of fingers) if (!seen.has(id)) { if (f.down) noteOff(id, f.midi); fingers.delete(id); }
+
+  /* air keys on the right */
+  const y = line * H, x0 = KEY0 * W, x1 = KEY1 * W, kw = (x1 - x0) / notes.length, mid = (x0 + x1) / 2;
+  const px = x => mid + (x - mid) * 1.04;
+  g2.textAlign = 'center';
+  notes.forEach((m, i) => {
+    const on = held(m), dark = isBlack(m), h = Math.min(H - y, H * (dark ? .15 : .21)) + (on ? 8 : 0), a = x0 + i * kw + 2, b = a + kw - 4;
+    const gr = g2.createLinearGradient(0, y, 0, y + h), c = dark ? '16,11,8' : '243,234,216';
+    gr.addColorStop(0, `rgba(${c},${on ? .95 : dark ? .72 : .5})`); gr.addColorStop(1, `rgba(${c},${on ? .8 : dark ? .5 : .16})`);
+    g2.fillStyle = gr; g2.beginPath(); g2.moveTo(a, y); g2.lineTo(b, y); g2.lineTo(px(b), y + h); g2.lineTo(px(a), y + h); g2.fill();
+    g2.font = `700 ${Math.min(36, kw * .5)}px Caveat,cursive`; g2.fillStyle = on && !dark ? '#2c2560' : '#fff';
+    g2.shadowColor = on && !dark ? 'transparent' : 'rgba(0,0,0,.7)'; g2.shadowBlur = 6; g2.fillText(SARGAM[i], (a + b) / 2, y + h * .62); g2.shadowBlur = 0;
+  });
+  g2.fillStyle = '#a3261e'; g2.fillRect(x0, y - 3, x1 - x0, 6);
+
+  /* air left in the bellows, on the left */
+  const bx = .035 * W, bw = .24 * W, bh = H * .3, by = Math.min(y - H * .09, H - bh - 10), folds = 7;
+  g2.fillStyle = 'rgba(16,11,8,.45)'; g2.fillRect(bx, by, bw, bh);
+  g2.fillStyle = 'rgba(163,38,30,.8)'; g2.fillRect(bx, by + bh * (1 - air), bw, bh * air);
+  g2.strokeStyle = 'rgba(243,234,216,.4)'; g2.lineWidth = 1.5; g2.beginPath();
+  for (let i = 1; i < folds; i++) { const fy = by + bh * i / folds; g2.moveTo(bx, fy); g2.lineTo(bx + bw / 2, fy + 5); g2.lineTo(bx + bw, fy); } g2.stroke();
+  g2.fillStyle = '#fff'; g2.font = `700 ${Math.min(36, bw * .24)}px Caveat,cursive`; g2.shadowColor = 'rgba(0,0,0,.8)'; g2.shadowBlur = 6; g2.fillText('pump', bx + bw / 2, by + bh * .56); g2.shadowBlur = 0;
+
+  if (palm) dots.push([palm.x * W, palm.y * H, breath > .08]);
+  for (const [x, yy, down] of dots) { g2.beginPath(); g2.arc(x, yy, down ? 10 : 6, 0, 7); g2.fillStyle = down ? '#a3261e' : '#f3ead8'; g2.fill(); g2.lineWidth = 2; g2.strokeStyle = down ? '#f3ead8' : 'rgba(0,0,0,.45)'; g2.stroke(); }
+}
+</script>
+</body>
+</html>
