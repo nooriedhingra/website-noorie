@@ -54,7 +54,7 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
     </div>
   </section>
   <section id="claude">
-    <canvas id="scene" aria-label="Piano. Click a key or press 1 to 6 to play."></canvas>
+    <canvas id="scene" aria-label="Piano. Click a key or press 1 to 7 to play."></canvas>
     <div id="fail"></div>
   </section>
 </main>
@@ -63,7 +63,7 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 <script type="module">
 const $ = id => document.getElementById(id);
 const LOW = 41, HIGH = 91;                       // keys that exist on the model
-const NUMBERED = [62,66,67,69,71,72];            // stickers 1 to 6: D, F sharp, G, A, B, C
+const NUMBERED = [62,66,67,69,71,72,74];         // stickers 1 to 7: D, F sharp, G, A, B, C, high D
 const ALLWHITE = [60,62,64,65,67,69,71,72,74,76];
 const NAMES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
 const isBlack = m => [1,3,6,8,10].includes(m % 12);
@@ -169,7 +169,7 @@ async function buildPiano() {
   /* x of each key, in white-key widths, centred on the numbered keys */
   const X = {}; let n = 0;
   for (let m = LOW; m <= HIGH; m++) if (!isBlack(m)) X[m] = n++;
-  const shift = (X[62] + X[72]) / 2;
+  const shift = (X[62] + X[74]) / 2;
   for (const m in X) X[m] -= shift;
   const nudge = { 1:-.09, 3:.09, 6:-.12, 8:0, 10:.12 };
   for (let m = LOW; m <= HIGH; m++) if (isBlack(m)) X[m] = X[m - 1] + .5 + nudge[m % 12];
@@ -273,7 +273,7 @@ async function buildPiano() {
     const i = NUMBERED.indexOf(m);
     if (i >= 0) {
       const t = decal(black ? .46 : .7, black ? .8 : 1.05, 180, 270, tapePaint(i + 1, i));
-      t.rotation.set(-Math.PI / 2, 0, [.05, -.03, .04, -.06, .03, -.04][i]); t.position.set(0, black ? .59 : .012, (black ? 2.75 : 5.25) - PIVOT);
+      t.rotation.set(-Math.PI / 2, 0, [.05, -.03, .04, -.06, .03, -.04, .05][i]); t.position.set(0, black ? .59 : .012, (black ? 2.75 : 5.25) - PIVOT);
       t.receiveShadow = true; g.add(t); tapes.push(t);
     }
     scene.add(g);
