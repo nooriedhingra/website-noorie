@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>air piano</title>
+<link rel="icon" href="icon.png" type="image/png" sizes="180x180">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text x='50' y='54' font-size='88' text-anchor='middle' dominant-baseline='central'>🎹</text></svg>" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="icon.png">
 <meta name="description" content="play piano in the air with your camera">
 <link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=IM+Fell+Double+Pica:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -22,11 +25,11 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 #video{object-fit:cover;transform:scaleX(-1);filter:sepia(.14) saturate(.92) contrast(1.04)}
 #overlay{pointer-events:none}
 #intro{position:absolute;left:26px;right:26px;bottom:84px;max-width:400px;z-index:2}
-#intro h1{font:600 17px/1.5 var(--sans);margin:0}
-#intro p{margin:0 0 18px;color:var(--dim);max-width:36ch}
+#intro h1{font:500 17px/1.5 var(--sans);margin:0 0 8px;text-wrap:balance}
 #start{background:var(--ivory);color:#22150c;border:0;border-radius:4px;padding:9px 16px;font-weight:500;cursor:pointer}
 #start:hover{background:#fff}#start:disabled{opacity:.55;cursor:default}
-#status{min-height:1.5em;margin-top:12px;color:var(--dim)}
+#tap{position:absolute;top:22px;left:26px;z-index:2;font-weight:500;text-shadow:0 1px 8px #000;pointer-events:none}
+#status{min-height:1.5em;margin-top:8px;color:var(--dim)}
 #bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
 #bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
 #bar input{accent-color:var(--felt)}#line{width:110px}
@@ -42,11 +45,11 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
     <video id="video" playsinline muted></video>
     <canvas id="overlay"></canvas>
     <div id="intro">
-      <h1>air piano</h1>
-      <p>hands up, poke through the red line, it plays. that's it :)</p>
-      <button id="start">turn on camera</button>
+      <h1>move your fingers in the air and music will come out :)</h1>
+      <button id="start" hidden>try again</button>
       <div id="status" role="status"></div>
     </div>
+    <div id="tap" hidden>tap anywhere for sound</div>
     <div id="bar">
       <label for="line">line height <input type="range" id="line" min="30" max="88" value="60"></label>
       <label for="all"><input type="checkbox" id="all"> all the white keys</label>
@@ -85,6 +88,7 @@ function audio() {
   loudOnSilent();
   if (!ctx) {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.addEventListener('statechange', soundHint);
     master = ctx.createGain(); master.gain.value = .75;
     const comp = ctx.createDynamicsCompressor(), room = ctx.createConvolver(), wet = ctx.createGain();
     const sr = ctx.sampleRate, ir = ctx.createBuffer(2, sr * 1.6, sr);
@@ -100,6 +104,7 @@ function audio() {
 /* iOS only unlocks sound on a finished tap, and pauses it for camera prompts, calls and app switches */
 for (const ev of ['touchend', 'click']) addEventListener(ev, () => audio(), { passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx) audio(); });
+const soundHint = () => { $('tap').hidden = !landmarker || !$('intro').hidden || ctx?.state === 'running'; };
 function startVoice(midi, vel) {
   const c = audio(), t = c.currentTime, f = 440 * 2 ** ((midi - 69) / 12), ring = Math.max(1.2, 3.6 - (midi - 60) * .06);
   const g = c.createGain(), lp = c.createBiquadFilter();
@@ -130,7 +135,8 @@ function noteOn(id, midi, vel = .8) {
   let set = holders.get(midi); if (!set) holders.set(midi, set = new Set());
   if (set.has(id)) return;
   set.add(id); if (set.size > 1) return;
-  voices.set(midi, startVoice(midi, vel));
+  const byHand = !/^(mouse|kb)/.test(id);
+  voices.set(midi, byHand && audio().state !== 'running' ? null : startVoice(midi, vel));
   punches.push({ midi, a: rollTime, b: null, text: label(midi) });
   if (punches.length > 80) punches.shift();
   lastNote = performance.now() / 1000; wake();
@@ -138,7 +144,7 @@ function noteOn(id, midi, vel = .8) {
 function noteOff(id, midi) {
   const set = holders.get(midi);
   if (!set || !set.delete(id) || set.size) return;
-  stopVoice(voices.get(midi)); voices.delete(midi);
+  if (voices.get(midi)) stopVoice(voices.get(midi)); voices.delete(midi);
   const p = punches.findLast(p => p.midi === midi && p.b === null); if (p) p.b = rollTime;
   lastNote = performance.now() / 1000; wake();
 }
@@ -340,8 +346,8 @@ const video = $('video'), overlay = $('overlay'), g2 = overlay.getContext('2d');
 const MARGIN = .06, HYST = .03, TIPS = [4, 8, 12, 16, 20], fingers = new Map();
 let landmarker, lastFrame = -1;
 const say = t => $('status').textContent = t;
-$('start').addEventListener('click', async () => {
-  audio(); $('start').disabled = true;
+async function start() {
+  audio(); $('start').hidden = true;
   try {
     say('say yes to the camera thing');
     const stream = video.srcObject || await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: false });
@@ -351,15 +357,17 @@ $('start').addEventListener('click', async () => {
     const vision = await import(base + '/vision_bundle.mjs'), files = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
     const make = delegate => vision.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate }, runningMode: 'VIDEO', numHands: 2 });
     try { landmarker = await make('GPU'); } catch (e) { landmarker = await make('CPU'); }
-    $('intro').hidden = true; nudge(); loop();
+    $('intro').hidden = true; soundHint(); nudge(); loop();
   } catch (err) {
-    $('start').disabled = false;
-    say(err?.name === 'NotAllowedError' ? 'your browser blocked the camera. allow it for this site and try again'
+    $('start').hidden = false;
+    say(err?.name !== 'NotFoundError' && !video.srcObject ? 'your browser blocked the camera. allow it for this site and try again'
       : err?.name === 'NotFoundError' ? "can't find a camera on this thing"
       : "hand tracking didn't load. check your wifi and try again");
     console.error(err);
   }
-});
+}
+$('start').addEventListener('click', start);
+start();   // ask for the camera as soon as the page opens
 /* controls fade out once you are playing, so they stay out of the recording */
 let idle;
 function nudge() { document.body.classList.remove('idle'); clearTimeout(idle); if (landmarker) idle = setTimeout(() => document.body.classList.add('idle'), 2500); }
