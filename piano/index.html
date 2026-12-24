@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Air piano duet</title>
-<meta name="description" content="Play a piano in the air with your webcam.">
-<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=IM+Fell+Double+Pica:ital@0;1&family=Figtree:wght@400;600&display=swap" rel="stylesheet">
+<title>air piano</title>
+<meta name="description" content="play piano in the air with your camera">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@700&family=IM+Fell+Double+Pica:ital@0;1&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 /* Layout: a split screen with no frames. Left half is the camera, right half is a 3D piano from the player's seat. */
 :root{color-scheme:dark;--dark:#150d08;--ivory:#f3ead8;--dim:#bba78d;--felt:#a3261e;
-  --serif:"IM Fell Double Pica",Georgia,serif;--sans:"Figtree",system-ui,sans-serif}
+  --serif:"IM Fell Double Pica",Georgia,serif;--sans:"Inter",system-ui,sans-serif}
 *{box-sizing:border-box}
 html,body{height:100%;margin:0}
 body{background:var(--dark);color:var(--ivory);font:15px/1.5 var(--sans);overflow:hidden}
@@ -18,14 +18,13 @@ button,input{font:inherit}
 main{height:100%;display:grid;grid-template-columns:1fr 1fr}
 @media (max-width:760px){main{grid-template-columns:1fr;grid-template-rows:1fr 1fr}}
 section{position:relative;overflow:hidden;min-width:0;min-height:0}
-.who{position:absolute;top:22px;left:26px;font:26px/1 var(--serif);text-shadow:0 1px 10px rgba(0,0,0,.75);z-index:2;pointer-events:none}
 #video,#overlay,#scene{position:absolute;inset:0;width:100%;height:100%;display:block}
 #video{object-fit:cover;transform:scaleX(-1);filter:sepia(.14) saturate(.92) contrast(1.04)}
 #overlay{pointer-events:none}
 #intro{position:absolute;left:26px;right:26px;bottom:84px;max-width:400px;z-index:2}
-#intro h1{font:400 clamp(38px,4.6vw,64px)/1 var(--serif);margin:0 0 16px;text-wrap:balance}
-#intro p{margin:0 0 22px;color:var(--dim);max-width:36ch}
-#start{background:var(--ivory);color:#22150c;border:0;border-radius:4px;padding:12px 20px;font-weight:600;cursor:pointer}
+#intro h1{font:600 17px/1.5 var(--sans);margin:0}
+#intro p{margin:0 0 18px;color:var(--dim);max-width:36ch}
+#start{background:var(--ivory);color:#22150c;border:0;border-radius:4px;padding:9px 16px;font-weight:500;cursor:pointer}
 #start:hover{background:#fff}#start:disabled{opacity:.55;cursor:default}
 #status{min-height:1.5em;margin-top:12px;color:var(--dim)}
 #bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
@@ -42,17 +41,16 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
   <section id="you">
     <video id="video" playsinline muted></video>
     <canvas id="overlay"></canvas>
-    <div class="who">You</div>
     <div id="intro">
-      <h1>Play it in the air</h1>
-      <p>Hold your hands above the red line, then dip a fingertip through it. The piano plays that key.</p>
-      <button id="start">Start camera</button>
+      <h1>air piano</h1>
+      <p>hands up, poke through the red line, it plays. that's it :)</p>
+      <button id="start">turn on camera</button>
       <div id="status" role="status"></div>
     </div>
     <div id="bar">
-      <label for="line">Line height <input type="range" id="line" min="30" max="88" value="60"></label>
-      <label for="all"><input type="checkbox" id="all"> All white keys</label>
-      <label for="thumbs"><input type="checkbox" id="thumbs"> Use thumbs</label>
+      <label for="line">line height <input type="range" id="line" min="30" max="88" value="60"></label>
+      <label for="all"><input type="checkbox" id="all"> all the white keys</label>
+      <label for="thumbs"><input type="checkbox" id="thumbs"> thumbs too</label>
     </div>
   </section>
   <section id="claude">
@@ -73,8 +71,18 @@ const zones = () => $('all').checked ? ALLWHITE : NUMBERED;
 const label = m => !$('all').checked && NUMBERED.includes(m) ? String(NUMBERED.indexOf(m) + 1) : NAMES[m % 12];
 
 /* ---------- sound ---------- */
-let ctx, master, thump;
+let ctx, master, thump, hush;
+/* iPhones mute web audio when the ring switch is on silent, unless the page says it is a media player */
+function loudOnSilent() {
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} return; }
+  if (hush || !/iP(hone|ad|od)/.test(navigator.userAgent)) return;
+  const wav = new DataView(new ArrayBuffer(44 + 8000)), put = (o, t) => [...t].forEach((c, i) => wav.setUint8(o + i, c.charCodeAt(0)));   // older iOS: a silent looping clip does the same
+  put(0, 'RIFF'); wav.setUint32(4, 8036, true); put(8, 'WAVEfmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
+  wav.setUint32(24, 8000, true); wav.setUint32(28, 16000, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true); put(36, 'data'); wav.setUint32(40, 8000, true);
+  hush = new Audio(URL.createObjectURL(new Blob([wav], { type: 'audio/wav' }))); hush.loop = true; hush.play().catch(() => { hush = null; });
+}
 function audio() {
+  loudOnSilent();
   if (!ctx) {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     master = ctx.createGain(); master.gain.value = .75;
@@ -86,9 +94,12 @@ function audio() {
     thump = ctx.createBuffer(1, sr * .04, sr);
     const d = thump.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
   }
-  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
   return ctx;
 }
+/* iOS only unlocks sound on a finished tap, and pauses it for camera prompts, calls and app switches */
+for (const ev of ['touchend', 'click']) addEventListener(ev, () => audio(), { passive: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx) audio(); });
 function startVoice(midi, vel) {
   const c = audio(), t = c.currentTime, f = 440 * 2 ** ((midi - 69) / 12), ring = Math.max(1.2, 3.6 - (midi - 60) * .06);
   const g = c.createGain(), lp = c.createBiquadFilter();
@@ -322,7 +333,7 @@ async function buildPiano() {
   });
   drawRoll(); new ResizeObserver(resize).observe(canvas.parentElement); resize();
 }
-buildPiano().catch(e => { console.error(e); $('fail').textContent = 'The piano could not load. Check your internet connection, then reload in Chrome.'; });
+buildPiano().catch(e => { console.error(e); $('fail').textContent = "the piano didn't load. refresh, or try another browser"; });
 
 /* ---------- camera and hand tracking ---------- */
 const video = $('video'), overlay = $('overlay'), g2 = overlay.getContext('2d');
@@ -332,10 +343,10 @@ const say = t => $('status').textContent = t;
 $('start').addEventListener('click', async () => {
   audio(); $('start').disabled = true;
   try {
-    say('Asking for the camera…');
+    say('say yes to the camera thing');
     const stream = video.srcObject || await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: false });
-    video.srcObject = stream; await video.play();
-    say('Loading hand tracking…');
+    video.srcObject = stream; await video.play(); audio();
+    say('one sec, finding your hands');
     const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
     const vision = await import(base + '/vision_bundle.mjs'), files = await vision.FilesetResolver.forVisionTasks(base + '/wasm');
     const make = delegate => vision.HandLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', delegate }, runningMode: 'VIDEO', numHands: 2 });
@@ -343,9 +354,9 @@ $('start').addEventListener('click', async () => {
     $('intro').hidden = true; nudge(); loop();
   } catch (err) {
     $('start').disabled = false;
-    say(err?.name === 'NotAllowedError' ? 'Chrome was not allowed to use the camera. Allow it in the address bar, then try again.'
-      : err?.name === 'NotFoundError' ? 'No camera found on this computer.'
-      : 'Hand tracking could not load. Check your internet connection, then try again.');
+    say(err?.name === 'NotAllowedError' ? 'your browser blocked the camera. allow it for this site and try again'
+      : err?.name === 'NotFoundError' ? "can't find a camera on this thing"
+      : "hand tracking didn't load. check your wifi and try again");
     console.error(err);
   }
 });
