@@ -158,10 +158,11 @@ export function createTuner({ centre, range, mine }) {
   return {
     get playing() { return on; },
     get next() { const tu = on && all()[on]; return tu ? tu.n[pos % tu.n.length] + place(tu) : null; },
-    set(m) { mode = m; key = null; taps = []; pos = 0; on = m === 'auto' || m === 'free' ? null : m; },
+    set(m) { mode = m; key = null; taps = []; pos = 0; on = ['auto', 'free', 'mute'].includes(m) ? null : m; },
     idle(t) { if (t - last > 3) { taps = []; if (mode === 'auto') on = null; if (pos && t - last > 4) pos = 0; } },
     /* give it the note the finger would play, get back the note that should sound (null = same tap, ignore) */
     tap(midi, t) {
+      if (mode === 'mute') return null;
       this.idle(t);
       const tu = on && all()[on];
       if (tu) {
@@ -188,17 +189,68 @@ export function createTuner({ centre, range, mine }) {
   };
 }
 
+/* ---------- humming to notes ---------- */
+/* YIN: how far do you have to slide the sound before it lines up with itself. gives [note number with decimals, how sure] */
+export function pitch(buf, sr) {
+  const lo = Math.floor(sr / 1000), hi = Math.min(Math.floor(sr / 75), buf.length >> 1), N = buf.length - hi, d = new Float32Array(hi + 1); let sum = 0, best = -1;
+  for (let tau = 1; tau <= hi; tau++) {
+    let x = 0; for (let i = 0; i < N; i += 2) { const e = buf[i] - buf[i + tau]; x += e * e; }
+    sum += x; d[tau] = sum ? x * tau / sum : 1;
+  }
+  for (let tau = lo; tau < hi; tau++) if (d[tau] < .16) { while (tau + 1 < hi && d[tau + 1] < d[tau]) tau++; best = tau; break; }
+  if (best < 0) return null;
+  const a = d[best - 1], b = d[best], c = d[best + 1], sh = (a - c) / (2 * (a - 2 * b + c)) || 0;
+  return [69 + 12 * Math.log2(sr / (best + sh) / 440), 1 - b];
+}
+/* frames: [{ t, p (note or null), v (loudness) }]. splits on gaps, on pitch moves, and on dips in loudness (da da da) */
+export function notesFrom(frames) {
+  const mid = a => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
+  const loud = frames.filter(f => f.p !== null).map(f => f.v), gate = loud.length ? mid(loud) * .18 : 0;
+  const F = frames.map(f => ({ ...f, p: f.v > gate ? f.p : null }));
+  const P = F.map((f, i) => { const near = F.slice(Math.max(0, i - 2), i + 3).map(x => x.p).filter(x => x !== null); return f.p === null || !near.length ? null : mid(near); });
+  const segs = []; let cur = null, away = 0, gap = 0, peak = 0, low = Infinity;
+  const close = () => { if (cur) segs.push(cur); cur = null; away = 0; };
+  const begin = i => { cur = { t: F[i].t, end: F[i].t, ps: [P[i]] }; peak = F[i].v; low = Infinity; away = 0; };
+  for (let i = 0; i < F.length; i++) {
+    if (P[i] === null) { if (cur && F[i].t - cur.end > .05) close(); continue; }
+    if (!cur) { begin(i); continue; }
+    const v = F[i].v;
+    if (v < peak * .55) low = Math.min(low, v);
+    if (low < Infinity && v > low * 1.7 && v > peak * .45) { close(); begin(i); continue; }
+    if (low === Infinity) peak = Math.max(peak * .995, v);
+    const c = mid(cur.ps.slice(-14));
+    if (Math.abs(P[i] - c) > .65) { if (!away) away = i; if (F[i].t - F[away].t > .06) { const a = away; cur.end = F[a].t; close(); begin(a); for (let k = a + 1; k <= i; k++) if (P[k] !== null) cur.ps.push(P[k]); cur.end = F[i].t; } continue; }
+    away = 0; cur.ps.push(P[i]); cur.end = F[i].t;
+  }
+  close();
+  let S = segs.map(s => { const n = s.ps.length, core = s.ps.slice(Math.floor(n * .3), Math.max(1, Math.ceil(n * .9))); return { t: s.t, len: s.end - s.t, p: mid(core.length ? core : s.ps) }; }).filter(s => s.len > .085);
+  if (!S.length) return [];
+  /* nobody hums exactly in tune with a piano, so find how far off they are overall and shift it out */
+  let x = 0, y = 0; for (const s of S) { x += Math.cos(s.p * 2 * Math.PI) * s.len; y += Math.sin(s.p * 2 * Math.PI) * s.len; }
+  const off = Math.atan2(y, x) / (2 * Math.PI);
+  S = S.map(s => ({ ...s, m: Math.round(s.p - off) }));
+  /* a very short note sliding into the next one is a slide, not a note */
+  return S.filter((s, i) => { const n = S[i + 1], pr = S[i - 1]; return !(n && s.len < .13 && n.t - (s.t + s.len) < .03 && (!pr || Math.sign(n.m - s.m) === Math.sign(s.m - pr.m) || n.m === s.m)); }).map(s => ({ m: s.m, t: s.t }));
+}
+/* move it so it sits in the middle of the keyboard, on the labelled keys where possible */
+export function settle(list, centre, home) {
+  if (!list.length) return list;
+  const ms = list.map(x => x.m), mid = (Math.min(...ms) + Math.max(...ms)) / 2, base = Math.round(centre - mid), has = new Set(home.map(m => m % 12)); let best = [-1, 0];
+  for (let k = -6; k <= 6; k++) { const hit = ms.filter(m => has.has((m + base + k + 1200) % 12)).length / ms.length - Math.abs(k) * .012; if (hit > best[0]) best = [hit, base + k]; }
+  return list.map(x => ({ ...x, m: x.m + best[1] }));
+}
+
 /* ---------- the songbook: pick a tune, add your own by typing or recording. both instruments share it, saved in this browser ---------- */
-export function songbook({ centre, range, parse, reset, example, oldKey }) {
+export function songbook({ centre, range, parse, reset, example, oldKey, audio, home }) {
   const $ = id => document.getElementById(id), KEY = 'air-tunes', NOTE = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  let book = {}, editing = null, rec = null, beats = null;
+  let book = {}, editing = null, rec = null, beats = null, hum = null;
   try { book = JSON.parse(localStorage.getItem(KEY)) || {}; const old = localStorage.getItem(oldKey); if (old) { const n = parse(old); if (n.length && !book['my tune']) book['my tune'] = { text: old, n, b: null }; localStorage.removeItem(oldKey); store(); } } catch (e) {}
   function store() { try { localStorage.setItem(KEY, JSON.stringify(book)); return true; } catch (e) { return false; } }
   const tuner = createTuner({ centre, range, mine: () => Object.fromEntries(Object.entries(book).filter(([, t]) => t.n.length > 3).map(([k, t]) => [k, { n: t.n, b: t.b, fixed: true }])) });
   $('tunebox').innerHTML = `<label for="tune">tune <select id="tune"></select></label> <button id="edit" type="button" hidden>edit</button>
     <div id="add" hidden><input id="tname" type="text" maxlength="40" placeholder="name of the song" aria-label="name of the song" autocomplete="off">
     <textarea id="mine" rows="4" spellcheck="false" autocapitalize="off" aria-label="notes"></textarea>
-    <div><button id="save" type="button">save</button> <button id="rec" type="button">record it instead</button> <button id="del" type="button">delete</button> <button id="shut" type="button">close</button></div><span id="count" role="status"></span></div>`;
+    <div><button id="save" type="button">save</button> <button id="hum" type="button">hum it</button> <button id="rec" type="button">play it</button> <a id="find" href="https://www.google.com/search" target="_blank" rel="noopener">look it up</a> <button id="del" type="button">delete</button> <button id="shut" type="button">close</button></div><span id="count" role="status"></span></div>`;
   $('mine').placeholder = example;
   function list(pick) {
     const sel = $('tune'), group = (name, keys) => { if (!keys.length) return; const g = document.createElement('optgroup'); g.label = name; keys.forEach(k => g.append(new Option(k, k))); sel.append(g); };
@@ -208,19 +260,43 @@ export function songbook({ centre, range, parse, reset, example, oldKey }) {
   }
   function use() { const v = $('tune').value; reset(); $('edit').hidden = !book[v]; tuner.set(v === 'add' ? 'free' : v); if (v === 'add') open(null); else shut(); }
   function open(name) { editing = name; beats = name ? book[name].b : null; $('tname').value = name || ''; $('mine').value = name ? book[name].text : ''; $('del').hidden = !name; $('add').hidden = false; document.body.classList.add('adding'); count(); $('tname').focus(); }
-  function shut() { stopRec(); $('add').hidden = true; document.body.classList.remove('adding'); if ($('tune').value === 'add') { $('tune').value = 'auto'; tuner.set('auto'); } }
+  function shut() { stopRec(); stopHum(false); $('add').hidden = true; document.body.classList.remove('adding'); if ($('tune').value === 'add') { $('tune').value = 'auto'; tuner.set('auto'); } }
   function count(msg) { const n = parse($('mine').value).length; $('count').textContent = msg || (n ? n + ' notes' : ''); }
   function stopRec() {
-    if (!rec) return; const r = rec; rec = null; $('rec').textContent = 'record it instead'; if (!r.length) return count();
+    if (!rec) return; const r = rec; rec = null; $('rec').textContent = 'play it'; fill(r);
+  }
+  function fill(r) {
+    if (!r.length) return count("didn't catch any notes, try again");
     $('mine').value = r.map(x => NOTE[x.m % 12] + (Math.floor(x.m / 12) - 1)).join(' '); beats = r.map((x, i) => i < r.length - 1 ? +Math.max(.05, r[i + 1].t - x.t).toFixed(3) : 1); count();
   }
   $('tune').addEventListener('change', () => { use(); if ($('add').hidden) $('tune').blur(); });
   $('edit').onclick = () => open($('tune').value); $('shut').onclick = () => { shut(); $('shut').blur(); };
   $('mine').addEventListener('input', () => { beats = null; count(); });
-  $('rec').onclick = () => { $('rec').blur(); if (rec) return stopRec(); rec = []; tuner.set('free'); $('rec').textContent = 'stop'; $('count').textContent = 'play it once, then hit stop'; };
+  $('rec').onclick = () => { $('rec').blur(); if (rec) return stopRec(); stopHum(false); rec = []; tuner.set('free'); $('rec').textContent = 'stop'; $('count').textContent = 'play it once, then hit stop'; };
+  $('find').onclick = () => { $('find').href = 'https://www.google.com/search?q=' + encodeURIComponent(($('tname').value.trim() || 'easy song') + ' piano notes letters sargam'); };
+  $('hum').onclick = async () => {
+    $('hum').blur(); if (hum) return stopHum(true);
+    stopRec(); const me = hum = { frames: [] }; tuner.set('mute'); reset(); $('hum').textContent = 'stop'; $('count').textContent = 'say yes to the mic thing';
+    try {
+      window.airMic = true; const c = audio();
+      me.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      if (hum !== me) return me.stream.getTracks().forEach(t => t.stop());
+      const src = c.createMediaStreamSource(me.stream), an = c.createAnalyser(); an.fftSize = 2048; src.connect(an); me.src = src;
+      const buf = new Float32Array(2048), t0 = performance.now(); $('count').textContent = 'go, like da da da. then hit stop';
+      me.timer = setInterval(() => {
+        an.getFloatTimeDomainData(buf); let e = 0; for (const x of buf) e += x * x; const v = Math.sqrt(e / buf.length), p = v > .004 ? pitch(buf, c.sampleRate) : null, t = (performance.now() - t0) / 1000;
+        me.frames.push({ t, p: p && p[0], v }); if (p && p[1] > .9) $('count').textContent = 'hearing ' + NOTE[Math.round(p[0]) % 12] + '. hit stop when done';
+        if (t > 90) stopHum(true);
+      }, 16);
+    } catch (e) { stopHum(false); count(e?.name === 'NotFoundError' ? "can't find a mic on this thing" : 'your browser blocked the mic. allow it for this site and try again'); }
+  };
+  function stopHum(keep) {
+    if (!hum) return; const h = hum; hum = null; clearInterval(h.timer); h.src?.disconnect(); h.stream?.getTracks().forEach(t => t.stop()); window.airMic = false; audio();
+    $('hum').textContent = 'hum it'; tuner.set('free'); if (keep) fill(settle(notesFrom(h.frames), centre, home())); else count();
+  }
   $('save').onclick = () => {
-    stopRec(); const n = parse($('mine').value); let name = $('tname').value.trim().toLowerCase(); if (['auto', 'free', 'add'].includes(name)) name += ' song';
-    if (!name) { count('give it a name'); return $('tname').focus(); } if (n.length < 4) return count('needs at least 4 notes');
+    stopRec(); stopHum(true); const n = parse($('mine').value); let name = $('tname').value.trim().toLowerCase(); if (['auto', 'free', 'add'].includes(name)) name += ' song';
+    if (!name) { count('give it a name'); return $('tname').focus(); } if (n.length < 4) return count(n.length ? 'needs at least 4 notes' : "no notes yet. don't know them? hit hum it and go da da da");
     if (editing && editing !== name) delete book[editing]; book[name] = { text: $('mine').value, n, b: beats && beats.length === n.length ? beats : null };
     const kept = store(); list(name); $('save').blur(); if (!kept) alertLine = "couldn't save it here, so it goes away when you close the page";
   };

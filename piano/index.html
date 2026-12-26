@@ -33,11 +33,11 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 #bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
 #bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
 #bar input{accent-color:var(--felt)}
-#bar select,#bar input[type=text],#mine,#tunebox button{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
-#tunebox{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#tunebox button{padding:3px 9px;cursor:pointer}#tunebox button:hover{background:#3d291b}
+#bar select,#bar input[type=text],#mine,#tunebox button,#find{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
+#tunebox{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#tunebox button,#find{padding:3px 9px;cursor:pointer;text-decoration:none}#tunebox button:hover{background:#3d291b}
 #tunebox select{max-width:170px}#add{flex-basis:100%;display:grid;gap:6px;width:min(300px,80vw);background:rgba(21,13,8,.92);padding:10px;border-radius:6px}#add>div{display:flex;flex-wrap:wrap;gap:6px}
 #add input,#mine{font:16px/1.4 var(--sans)!important;width:100%;resize:none}#count{color:var(--dim);min-height:1.4em}
-#bar{pointer-events:auto}#bar [hidden]{display:none}.adding #intro{display:none}
+#bar{pointer-events:auto}#bar [hidden]{display:none}.adding #intro,.adding #bar>label{display:none}
 .idle:not(.adding) #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
 .idle{cursor:none}
 #fail{position:absolute;inset:auto 26px 26px;color:var(--dim)}
@@ -69,7 +69,7 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script type="module">
-import { createHands, readTune, songbook } from './air.js?v=2';
+import { createHands, readTune, songbook } from './air.js?v=3';
 const $ = id => document.getElementById(id);
 const LOW = 41, HIGH = 91;                       // keys that exist on the model
 const NUMBERED = [62,66,67,69,71,72,74];         // stickers 1 to 7: D, F sharp, G, A, B, C, high D
@@ -83,7 +83,7 @@ const label = m => !$('all').checked && NUMBERED.includes(m) ? String(NUMBERED.i
 let ctx, master, thump, hush;
 /* iPhones mute web audio when the ring switch is on silent, unless the page says it is a media player */
 function loudOnSilent() {
-  if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} return; }
+  if (navigator.audioSession) { try { navigator.audioSession.type = window.airMic ? 'play-and-record' : 'playback'; } catch (e) {} return; }
   if (hush || !/iP(hone|ad|od)/.test(navigator.userAgent)) return;
   const wav = new DataView(new ArrayBuffer(44 + 8000)), put = (o, t) => [...t].forEach((c, i) => wav.setUint8(o + i, c.charCodeAt(0)));   // older iOS: a silent looping clip does the same
   put(0, 'RIFF'); wav.setUint32(4, 8036, true); put(8, 'WAVEfmt '); wav.setUint32(16, 16, true); wav.setUint16(20, 1, true); wav.setUint16(22, 1, true);
@@ -408,7 +408,7 @@ const hands = createHands({
   up(id) { const m = airNote.get(id); if (m !== undefined) { airNote.delete(id); noteOff(id, m); } },
 });
 /* ---------- which tune ---------- */
-const songs = songbook({ centre: 68, range: [59, 79], oldKey: 'piano-my-tune', reset: () => hands.reset(), example: 'the notes, like 1 1 5 5 x2\nor C D E or sa re ga', parse: t => readTune(t, NUMBERED, { sa: 62, re: 64, ga: 66, ma: 67, pa: 69, dha: 71, ni: 72 }) }), tuner = songs.tuner;
+const songs = songbook({ audio, home: () => NUMBERED, centre: 68, range: [59, 79], oldKey: 'piano-my-tune', reset: () => hands.reset(), example: 'the notes, like 1 1 5 5 x2\nor C D E or sa re ga', parse: t => readTune(t, NUMBERED, { sa: 62, re: 64, ga: 66, ma: 67, pa: 69, dha: 71, ni: 72 }) }), tuner = songs.tuner;
 
 function drawTips(tips, W, H) {
   g2.textAlign = 'center';
