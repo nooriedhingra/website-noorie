@@ -33,10 +33,12 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 #bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
 #bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
 #bar input{accent-color:var(--felt)}
-#bar select,#mine{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
-#bar{pointer-events:auto}#mine{font:16px/1.4 var(--sans);width:220px;resize:none}
-#bar [hidden]{display:none}
-.idle #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
+#bar select,#bar input[type=text],#mine,#tunebox button{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
+#tunebox{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#tunebox button{padding:3px 9px;cursor:pointer}#tunebox button:hover{background:#3d291b}
+#tunebox select{max-width:170px}#add{flex-basis:100%;display:grid;gap:6px;width:min(300px,80vw);background:rgba(21,13,8,.92);padding:10px;border-radius:6px}#add>div{display:flex;flex-wrap:wrap;gap:6px}
+#add input,#mine{font:16px/1.4 var(--sans)!important;width:100%;resize:none}#count{color:var(--dim);min-height:1.4em}
+#bar{pointer-events:auto}#bar [hidden]{display:none}.adding #intro{display:none}
+.idle:not(.adding) #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
 .idle{cursor:none}
 #fail{position:absolute;inset:auto 26px 26px;color:var(--dim)}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -54,8 +56,7 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
     </div>
     <div id="tap" hidden>tap anywhere for sound</div>
     <div id="bar">
-      <label for="tune">tune <select id="tune"></select></label>
-      <textarea id="mine" rows="3" hidden aria-label="my tune" spellcheck="false" placeholder="type the numbers, like&#10;1 1 5 5 6 6 5 x2"></textarea>
+      <div id="tunebox"></div>
       <label for="all"><input type="checkbox" id="all"> all the white keys</label>
       <label for="thumbs"><input type="checkbox" id="thumbs"> thumbs too</label>
     </div>
@@ -68,7 +69,7 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script type="module">
-import { createHands, createTuner, readTune, TUNES } from './air.js?v=1';
+import { createHands, readTune, songbook } from './air.js?v=2';
 const $ = id => document.getElementById(id);
 const LOW = 41, HIGH = 91;                       // keys that exist on the model
 const NUMBERED = [62,66,67,69,71,72,74];         // stickers 1 to 7: D, F sharp, G, A, B, C, high D
@@ -110,8 +111,8 @@ function audio() {
 for (const ev of ['touchend', 'click']) addEventListener(ev, () => audio(), { passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx) audio(); });
 function soundHint() {
-  const live = landmarker && $('intro').hidden, auto = $('tune').value === 'auto';
-  const text = !live ? '' : ctx?.state !== 'running' ? 'tap anywhere for sound' : auto && tuner.playing ? 'sounds like ' + tuner.playing : $('tune').value === 'my tune' && !tuner.next ? 'type your tune in below' : '';
+  const live = landmarker && $('intro').hidden;
+  const text = !live ? '' : ctx?.state !== 'running' ? 'tap anywhere for sound' : songs.text;
   if ($('tap').textContent !== text) $('tap').textContent = text;
   $('tap').hidden = !text;
 }
@@ -145,6 +146,7 @@ function noteOn(id, midi, vel = .8) {
   let set = holders.get(midi); if (!set) holders.set(midi, set = new Set());
   if (set.has(id)) return;
   set.add(id); if (set.size > 1) return;
+  songs.heard(midi);
   const byHand = !/^(mouse|kb)/.test(id);
   voices.set(midi, byHand && audio().state !== 'running' ? null : startVoice(midi, vel));
   punches.push({ midi, a: rollTime, b: null, text: label(midi) });
@@ -159,7 +161,7 @@ function noteOff(id, midi) {
   lastNote = performance.now() / 1000; wake();
 }
 addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,textarea')) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,textarea,input[type=text]')) return;
   if (e.key.toLowerCase() === 'h') document.body.classList.toggle('bare');
   const m = NUMBERED[+e.key - 1]; if (m) noteOn('kb' + e.key, m);
 });
@@ -393,14 +395,6 @@ function loop() {
   track(r.landmarks || [], r.handednesses || r.handedness || []);
 }
 
-/* ---------- which tune ---------- */
-const MINE = 'piano-my-tune';
-try { $('mine').value = localStorage.getItem(MINE) || ''; } catch (e) {}
-for (const [v, t] of [['auto', 'figure it out'], ['free', 'just my fingers'], ['my tune', 'my tune'], ...Object.keys(TUNES).map(k => [k, k])]) $('tune').add(new Option(t, v));
-const tuner = createTuner({ centre: 68, range: [59, 79], mine: () => readTune($('mine').value, [], NUMBERED) });
-$('tune').addEventListener('change', () => { const v = $('tune').value; hands.reset(); tuner.set(v); $('mine').hidden = v !== 'my tune'; if (v === 'my tune') $('mine').focus(); else $('tune').blur(); });
-$('mine').addEventListener('input', () => { tuner.set($('tune').value); try { localStorage.setItem(MINE, $('mine').value); } catch (e) {} });
-
 /* ---------- a finger tapped, somewhere in the air ---------- */
 const airNote = new Map();
 const hands = createHands({
@@ -413,6 +407,9 @@ const hands = createHands({
   },
   up(id) { const m = airNote.get(id); if (m !== undefined) { airNote.delete(id); noteOff(id, m); } },
 });
+/* ---------- which tune ---------- */
+const songs = songbook({ centre: 68, range: [59, 79], oldKey: 'piano-my-tune', reset: () => hands.reset(), example: 'the notes, like 1 1 5 5 x2\nor C D E or sa re ga', parse: t => readTune(t, NUMBERED, { sa: 62, re: 64, ga: 66, ma: 67, pa: 69, dha: 71, ni: 72 }) }), tuner = songs.tuner;
+
 function drawTips(tips, W, H) {
   g2.textAlign = 'center';
   for (const f of tips) {
