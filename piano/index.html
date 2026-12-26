@@ -32,7 +32,10 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 #status{min-height:1.5em;margin-top:8px;color:var(--dim)}
 #bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
 #bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
-#bar input{accent-color:var(--felt)}#line{width:110px}
+#bar input{accent-color:var(--felt)}
+#bar select,#mine{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
+#bar{pointer-events:auto}#mine{font:16px/1.4 var(--sans);width:220px;resize:none}
+#bar [hidden]{display:none}
 .idle #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
 .idle{cursor:none}
 #fail{position:absolute;inset:auto 26px 26px;color:var(--dim)}
@@ -51,7 +54,8 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
     </div>
     <div id="tap" hidden>tap anywhere for sound</div>
     <div id="bar">
-      <label for="line">line height <input type="range" id="line" min="30" max="88" value="60"></label>
+      <label for="tune">tune <select id="tune"></select></label>
+      <textarea id="mine" rows="3" hidden aria-label="my tune" spellcheck="false" placeholder="type the numbers, like&#10;1 1 5 5 6 6 5 x2"></textarea>
       <label for="all"><input type="checkbox" id="all"> all the white keys</label>
       <label for="thumbs"><input type="checkbox" id="thumbs"> thumbs too</label>
     </div>
@@ -64,6 +68,7 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script type="module">
+import { createHands, createTuner, readTune, TUNES } from './air.js?v=1';
 const $ = id => document.getElementById(id);
 const LOW = 41, HIGH = 91;                       // keys that exist on the model
 const NUMBERED = [62,66,67,69,71,72,74];         // stickers 1 to 7: D, F sharp, G, A, B, C, high D
@@ -104,7 +109,12 @@ function audio() {
 /* iOS only unlocks sound on a finished tap, and pauses it for camera prompts, calls and app switches */
 for (const ev of ['touchend', 'click']) addEventListener(ev, () => audio(), { passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx) audio(); });
-const soundHint = () => { $('tap').hidden = !landmarker || !$('intro').hidden || ctx?.state === 'running'; };
+function soundHint() {
+  const live = landmarker && $('intro').hidden, auto = $('tune').value === 'auto';
+  const text = !live ? '' : ctx?.state !== 'running' ? 'tap anywhere for sound' : auto && tuner.playing ? 'sounds like ' + tuner.playing : $('tune').value === 'my tune' && !tuner.next ? 'type your tune in below' : '';
+  if ($('tap').textContent !== text) $('tap').textContent = text;
+  $('tap').hidden = !text;
+}
 function startVoice(midi, vel) {
   const c = audio(), t = c.currentTime, f = 440 * 2 ** ((midi - 69) / 12), ring = Math.max(1.2, 3.6 - (midi - 60) * .06);
   const g = c.createGain(), lp = c.createBiquadFilter();
@@ -149,7 +159,7 @@ function noteOff(id, midi) {
   lastNote = performance.now() / 1000; wake();
 }
 addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,textarea')) return;
   if (e.key.toLowerCase() === 'h') document.body.classList.toggle('bare');
   const m = NUMBERED[+e.key - 1]; if (m) noteOn('kb' + e.key, m);
 });
@@ -157,7 +167,7 @@ addEventListener('keyup', e => { const m = NUMBERED[+e.key - 1]; if (m) noteOff(
 addEventListener('blur', () => holders.forEach((set, m) => [...set].forEach(id => noteOff(id, m))));
 
 /* ---------- the piano ---------- */
-let wake = () => {};
+let wake = () => {}, bounce = () => {};
 async function buildPiano() {
   const THREE = await import('three');
   const { RoundedBoxGeometry } = await import('three/addons/geometries/RoundedBoxGeometry.js');
@@ -329,6 +339,8 @@ async function buildPiano() {
   }
   wake = () => { if (!running) { running = true; last = performance.now() / 1000; requestAnimationFrame(frame); } };
 
+  bounce = m => { const k = keys.get(m); k.angle *= .25; k.vel = 0; };
+
   const ray = new THREE.Raycaster();
   canvas.addEventListener('pointerdown', e => {
     const b = canvas.getBoundingClientRect();
@@ -343,7 +355,6 @@ buildPiano().catch(e => { console.error(e); $('fail').textContent = "the piano d
 
 /* ---------- camera and hand tracking ---------- */
 const video = $('video'), overlay = $('overlay'), g2 = overlay.getContext('2d');
-const MARGIN = .06, HYST = .03, TIPS = [4, 8, 12, 16, 20], fingers = new Map();
 let landmarker, lastFrame = -1;
 const say = t => $('status').textContent = t;
 async function start() {
@@ -372,8 +383,7 @@ start();   // ask for the camera as soon as the page opens
 let idle;
 function nudge() { document.body.classList.remove('idle'); clearTimeout(idle); if (landmarker) idle = setTimeout(() => document.body.classList.add('idle'), 2500); }
 for (const ev of ['pointermove', 'pointerdown']) addEventListener(ev, nudge);
-for (const id of ['all', 'thumbs']) $(id).addEventListener('change', () => { fingers.forEach((s, f) => s.down && noteOff(f, s.midi)); fingers.clear(); $(id).blur(); });
-$('line').addEventListener('change', () => $('line').blur());
+for (const id of ['all', 'thumbs']) $(id).addEventListener('change', () => { hands.reset(); $(id).blur(); });
 
 function loop() {
   requestAnimationFrame(loop);
@@ -382,43 +392,47 @@ function loop() {
   let r; try { r = landmarker.detectForVideo(video, performance.now()); } catch (e) { return; }
   track(r.landmarks || [], r.handednesses || r.handedness || []);
 }
-function track(hands, handed) {
-  const dpr = Math.min(devicePixelRatio, 2), W = overlay.clientWidth, H = overlay.clientHeight;
+
+/* ---------- which tune ---------- */
+const MINE = 'piano-my-tune';
+try { $('mine').value = localStorage.getItem(MINE) || ''; } catch (e) {}
+for (const [v, t] of [['auto', 'figure it out'], ['free', 'just my fingers'], ['my tune', 'my tune'], ...Object.keys(TUNES).map(k => [k, k])]) $('tune').add(new Option(t, v));
+const tuner = createTuner({ centre: 68, range: [59, 79], mine: () => readTune($('mine').value, [], NUMBERED) });
+$('tune').addEventListener('change', () => { const v = $('tune').value; hands.reset(); tuner.set(v); $('mine').hidden = v !== 'my tune'; if (v === 'my tune') $('mine').focus(); else $('tune').blur(); });
+$('mine').addEventListener('input', () => { tuner.set($('tune').value); try { localStorage.setItem(MINE, $('mine').value); } catch (e) {} });
+
+/* ---------- a finger tapped, somewhere in the air ---------- */
+const airNote = new Map();
+const hands = createHands({
+  aspect: () => overlay.clientWidth / overlay.clientHeight, count: () => zones().length, thumbs: () => $('thumbs').checked, span: [.15, .85],
+  down(id, step) {
+    const own = zones()[step]; if (own === undefined) return;
+    const m = tuner.tap(own, performance.now() / 1000); if (m === null || m === undefined) return;
+    if (held(m)) { [...holders.get(m)].forEach(o => noteOff(o, m)); bounce(m); }      // same note again, let the key come back up first
+    airNote.set(id, m); noteOn(id, m);
+  },
+  up(id) { const m = airNote.get(id); if (m !== undefined) { airNote.delete(id); noteOff(id, m); } },
+});
+function drawTips(tips, W, H) {
+  g2.textAlign = 'center';
+  for (const f of tips) {
+    const x = f.x * W, y = f.y * H, following = tuner.playing;
+    g2.beginPath(); g2.arc(x, y, f.down ? 12 : 6, 0, 7); g2.fillStyle = f.down ? '#a3261e' : '#f3ead8'; g2.fill(); g2.lineWidth = 2; g2.strokeStyle = f.down ? '#f3ead8' : 'rgba(0,0,0,.45)'; g2.stroke();
+    if (following && !f.down) continue;                       // when it knows the tune, any finger plays the next note
+    const m = f.down ? airNote.get(f.id) : undefined, text = m !== undefined ? label(m) : following ? '' : label(zones()[f.step] ?? 60);
+    g2.font = `700 ${f.down ? 40 : 28}px Caveat,cursive`; g2.fillStyle = '#fff'; g2.shadowColor = 'rgba(0,0,0,.85)'; g2.shadowBlur = 7; g2.fillText(text, x, y - (f.down ? 22 : 14)); g2.shadowBlur = 0;
+  }
+}
+function track(found, handed) {
+  const dpr = Math.min(devicePixelRatio, 2), W = overlay.clientWidth, H = overlay.clientHeight, t = performance.now() / 1000;
   if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) { overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr); }
   g2.setTransform(dpr, 0, 0, dpr, 0, 0); g2.clearRect(0, 0, W, H);
   /* the video is cropped to fill its half, so convert landmarks to what is visible */
   const s = Math.max(W / video.videoWidth, H / video.videoHeight), vw = video.videoWidth * s, vh = video.videoHeight * s;
   const view = p => ({ x: ((W - vw) / 2 + (1 - p.x) * vw) / W, y: ((H - vh) / 2 + p.y * vh) / H });
-  const Z = zones(), line = $('line').value / 100, seen = new Set(), used = {}, dots = [];
-
-  hands.forEach((lm, i) => {
-    let name = handed[i]?.[0]?.categoryName || 'hand'; if (used[name]) name += i; used[name] = 1;
-    for (const tip of TIPS) {
-      if (tip === 4 && !$('thumbs').checked) continue;
-      const id = name + tip, p = view(lm[tip]); seen.add(id);
-      let f = fingers.get(id); if (!f) fingers.set(id, f = { down: false, midi: 0, y: p.y });
-      const z = Math.floor((p.x - MARGIN) / (1 - 2 * MARGIN) * Z.length);
-      if (!f.down && p.y > line && f.y <= line && Z[z]) { f.down = true; f.midi = Z[z]; noteOn(id, f.midi, .5 + .5 * Math.min(1, (p.y - f.y) * 14)); }
-      else if (f.down && p.y < line - HYST) { f.down = false; noteOff(id, f.midi); }
-      f.y = p.y; dots.push([p.x * W, p.y * H, f.down]);
-    }
-  });
-  for (const [id, f] of fingers) if (!seen.has(id)) { if (f.down) noteOff(id, f.midi); fingers.delete(id); }
-
-  /* air keys: they widen toward the viewer, like the real ones */
-  const y = line * H, x0 = MARGIN * W, kw = (W - 2 * x0) / Z.length, flare = 1.07;
-  const px = (x, t) => W / 2 + (x - W / 2) * (1 + (flare - 1) * t);
-  g2.textAlign = 'center';
-  Z.forEach((m, i) => {
-    const on = held(m), dark = isBlack(m), h = Math.min(H - y, H * (dark ? .15 : .21)) + (on ? 8 : 0), a = x0 + i * kw + 2, b = a + kw - 4;
-    const gr = g2.createLinearGradient(0, y, 0, y + h), c = dark ? '16,11,8' : '243,234,216';
-    gr.addColorStop(0, `rgba(${c},${on ? .95 : dark ? .72 : .5})`); gr.addColorStop(1, `rgba(${c},${on ? .8 : dark ? .5 : .16})`);
-    g2.fillStyle = gr; g2.beginPath(); g2.moveTo(a, y); g2.lineTo(b, y); g2.lineTo(px(b, 1), y + h); g2.lineTo(px(a, 1), y + h); g2.fill();
-    g2.font = `700 ${Math.min(44, kw * .6)}px Caveat,cursive`; g2.fillStyle = on && !dark ? '#2c2560' : '#fff';
-    g2.shadowColor = on ? 'transparent' : 'rgba(0,0,0,.7)'; g2.shadowBlur = 6; g2.fillText(label(m), (a + b) / 2, y + h * .62); g2.shadowBlur = 0;
-  });
-  g2.fillStyle = '#a3261e'; g2.fillRect(x0, y - 3, W - 2 * x0, 6);
-  for (const [x, yy, down] of dots) { g2.beginPath(); g2.arc(x, yy, down ? 10 : 6, 0, 7); g2.fillStyle = down ? '#a3261e' : '#f3ead8'; g2.fill(); g2.lineWidth = 2; g2.strokeStyle = down ? '#f3ead8' : 'rgba(0,0,0,.45)'; g2.stroke(); }
+  tuner.idle(t);
+  const tips = hands.match(found.map((lm, i) => ({ pts: lm.map(view), label: handed[i]?.[0]?.categoryName })), t).flatMap(tr => hands.play(tr, t));
+  drawTips(tips, W, H); soundHint();
 }
 </script>
 </body>

@@ -32,8 +32,10 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 #tap{position:absolute;top:22px;left:26px;z-index:2;font-weight:500;text-shadow:0 1px 8px #000;pointer-events:none}
 #bar{position:absolute;left:26px;right:26px;bottom:20px;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;z-index:3;font-size:13px;transition:opacity .3s;text-shadow:0 1px 6px #000}
 #bar label{display:flex;align-items:center;gap:8px;cursor:pointer}
-#bar input{accent-color:var(--felt)}#line{width:100px}
-#bar select{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
+#bar input{accent-color:var(--felt)}
+#bar select,#mine{background:#2a1b12;color:var(--ivory);border:1px solid #5b4330;border-radius:4px;padding:3px 6px}
+#bar{pointer-events:auto}#mine{font:16px/1.4 var(--sans);width:220px;resize:none}
+#bar [hidden]{display:none}
 .idle #bar:not(:focus-within),.bare #bar{opacity:0;pointer-events:none}
 .idle{cursor:none}
 #fail{position:absolute;inset:auto 26px 26px;color:var(--dim)}
@@ -53,7 +55,8 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
     </div>
     <div id="tap" hidden></div>
     <div id="bar">
-      <label for="line">line height <input type="range" id="line" min="30" max="88" value="58"></label>
+      <label for="tune">tune <select id="tune"></select></label>
+      <textarea id="mine" rows="3" hidden aria-label="my tune" spellcheck="false" placeholder="type sargam or numbers, like&#10;sa sa pa pa dha dha pa x2"></textarea>
       <label for="scale">scale <select id="scale">
         <option value="0 2 4 5 7 9 10 12">khamaj</option>
         <option value="0 2 4 5 7 9 11 12">bilawal</option>
@@ -75,9 +78,12 @@ section{position:relative;overflow:hidden;min-width:0;min-height:0}
 
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script type="module">
+import { createHands, createTuner, readTune, TUNES } from '../piano/air.js?v=1';
 const $ = id => document.getElementById(id);
 const LOW = 60, HIGH = 83, SA = 62;                       // two octaves, sa on D
 const SARGAM = ['sa','re','ga','ma','pa','dha','ni','sa'];
+const NAMES = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const label = m => SARGAM[notes.indexOf(m)] ?? NAMES[m % 12];
 const isBlack = m => [1,3,6,8,10].includes(m % 12);
 let notes = [];
 const readScale = () => notes = $('scale').value.split(' ').map(n => SA + +n);
@@ -187,7 +193,7 @@ function noteOff(id, midi) {
 const letGo = () => holders.forEach((set, m) => [...set].forEach(id => noteOff(id, m)));
 const kbHeld = {};
 addEventListener('keydown', e => {
-  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select')) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('select,textarea')) return;
   if (e.key.toLowerCase() === 'h') document.body.classList.toggle('bare');
   if (e.key === ' ' && !e.target.matches('button,input')) { e.preventDefault(); audio(); stroke(); }
   const m = notes[+e.key - 1]; if (m) { kbHeld[e.key] = m; noteOn('kb' + e.key, m); }
@@ -197,14 +203,15 @@ addEventListener('blur', letGo);
 
 let landmarker;
 function hint() {
-  const live = landmarker && $('intro').hidden, muted = live && ctx?.state !== 'running', dry = live && voices.size && air < .06;
-  const text = muted ? 'tap anywhere for sound' : dry ? 'out of air, pump with your left hand' : '';
+  const live = landmarker && $('intro').hidden, auto = $('tune').value === 'auto';
+  const text = !live ? '' : ctx?.state !== 'running' ? 'tap anywhere for sound' : voices.size && air < .06 ? 'out of air, pump with your left hand'
+    : auto && tuner.playing ? 'sounds like ' + tuner.playing : $('tune').value === 'my tune' && !tuner.next ? 'type your tune in below' : '';
   if ($('tap').textContent !== text) $('tap').textContent = text;
   $('tap').hidden = !text;
 }
 
 /* ---------- the harmonium ---------- */
-let wake = () => {}, retape = () => {};
+let wake = () => {}, retape = () => {}, bounce = () => {};
 async function buildHarmonium() {
   const THREE = await import('three');
   const { RoundedBoxGeometry } = await import('three/addons/geometries/RoundedBoxGeometry.js');
@@ -371,6 +378,8 @@ async function buildHarmonium() {
   }
   wake = () => { if (!running) { running = true; last = now(); requestAnimationFrame(frame); } };
 
+  bounce = m => { const k = keys.get(m); k.angle *= .25; k.vel = 0; };
+
   const ray = new THREE.Raycaster();
   canvas.addEventListener('pointerdown', e => {
     const b = canvas.getBoundingClientRect();
@@ -387,7 +396,7 @@ buildHarmonium().catch(e => { console.error(e); $('fail').textContent = "the har
 
 /* ---------- camera and hand tracking ---------- */
 const video = $('video'), overlay = $('overlay'), g2 = overlay.getContext('2d');
-const KEY0 = .35, KEY1 = .975, HYST = .03, TIPS = [4, 8, 12, 16, 20], fingers = new Map(), roles = {}, pumps = {};
+const pumps = {};
 let lastFrame = -1;
 const say = t => $('status').textContent = t;
 async function start() {
@@ -415,10 +424,8 @@ start();
 let idle;
 function nudge() { document.body.classList.remove('idle'); clearTimeout(idle); if (landmarker) idle = setTimeout(() => document.body.classList.add('idle'), 2500); }
 for (const ev of ['pointermove', 'pointerdown']) addEventListener(ev, nudge);
-const dropFingers = () => { fingers.forEach((s, f) => s.down && noteOff(f, s.midi)); fingers.clear(); };
-$('thumbs').addEventListener('change', () => { dropFingers(); $('thumbs').blur(); });
-$('scale').addEventListener('change', () => { dropFingers(); letGo(); readScale(); retape(); $('scale').blur(); });
-$('line').addEventListener('change', () => $('line').blur());
+$('thumbs').addEventListener('change', () => { hands.reset(); $('thumbs').blur(); });
+$('scale').addEventListener('change', () => { hands.reset(); letGo(); readScale(); tuner.set($('tune').value); retape(); $('scale').blur(); });
 
 function loop() {
   requestAnimationFrame(loop);
@@ -441,55 +448,72 @@ function pumpHand(name, v) {
   clearTimeout(strokeTimer); flapGoal = Math.max(0, Math.min(1, .5 + (i === 0 ? -d : d) * .5));
   pump(Math.min(.12, step * 1.5));
 }
-function track(hands, handed) {
-  const dpr = Math.min(devicePixelRatio, 2), W = overlay.clientWidth, H = overlay.clientHeight;
+
+/* ---------- which tune ---------- */
+const MINE = 'harmonium-my-tune';
+try { $('mine').value = localStorage.getItem(MINE) || ''; } catch (e) {}
+for (const [v, t] of [['auto', 'figure it out'], ['free', 'just my fingers'], ['my tune', 'my tune'], ...Object.keys(TUNES).map(k => [k, k])]) $('tune').add(new Option(t, v));
+const tuner = createTuner({ centre: 71, range: [60, 83], mine: () => readTune($('mine').value, SARGAM, notes) });
+$('tune').addEventListener('change', () => { const v = $('tune').value; hands.reset(); tuner.set(v); $('mine').hidden = v !== 'my tune'; if (v === 'my tune') $('mine').focus(); else $('tune').blur(); });
+$('mine').addEventListener('input', () => { tuner.set($('tune').value); try { localStorage.setItem(MINE, $('mine').value); } catch (e) {} });
+
+/* ---------- a finger tapped, somewhere in the air ---------- */
+const airNote = new Map();
+const hands = createHands({
+  aspect: () => overlay.clientWidth / overlay.clientHeight, count: () => notes.length, thumbs: () => $('thumbs').checked, span: [.3, .85],
+  down(id, step) {
+    const own = notes[step]; if (own === undefined) return;
+    const m = tuner.tap(own, performance.now() / 1000); if (m === null || m === undefined) return;
+    if (held(m)) { [...holders.get(m)].forEach(o => noteOff(o, m)); bounce(m); }      // same note again, let the key come back up first
+    airNote.set(id, m); noteOn(id, m);
+  },
+  up(id) { const m = airNote.get(id); if (m !== undefined) { airNote.delete(id); noteOff(id, m); } },
+});
+function drawTips(tips, W, H) {
+  g2.textAlign = 'center';
+  for (const f of tips) {
+    const x = f.x * W, y = f.y * H, following = tuner.playing;
+    g2.beginPath(); g2.arc(x, y, f.down ? 12 : 6, 0, 7); g2.fillStyle = f.down ? '#a3261e' : '#f3ead8'; g2.fill(); g2.lineWidth = 2; g2.strokeStyle = f.down ? '#f3ead8' : 'rgba(0,0,0,.45)'; g2.stroke();
+    if (following && !f.down) continue;                       // when it knows the tune, any finger plays the next note
+    const m = f.down ? airNote.get(f.id) : undefined, text = m !== undefined ? label(m) : following ? '' : SARGAM[f.step] ?? '';
+    g2.font = `700 ${f.down ? 40 : 28}px Caveat,cursive`; g2.fillStyle = '#fff'; g2.shadowColor = 'rgba(0,0,0,.85)'; g2.shadowBlur = 7; g2.fillText(text, x, y - (f.down ? 22 : 14)); g2.shadowBlur = 0;
+  }
+}
+
+/* left hand pumps, right hand plays, wherever they are. with both up, the one on the left is the left one, and that teaches it which label is which */
+let leftVote = 1;
+function pickPump(trs) {
+  if (trs.length > 1) {
+    const [a, b] = [...trs].sort((p, q) => p.pts[9].x - q.pts[9].x);
+    const keep = trs.find(tr => tr.pumps && t0(tr) > .5), pumpTr = keep && Math.abs(a.pts[9].x - b.pts[9].x) < .12 ? keep : a;      // don't swap when they pass close by
+    trs.forEach(tr => assign(tr, tr === pumpTr));
+    if (a.votes * b.votes < 0 && b.pts[9].x - a.pts[9].x > .2) leftVote = Math.sign(pumpTr.votes);
+  } else for (const tr of trs) if (tr.pumps === undefined && t0(tr) > .1) assign(tr, Math.sign(tr.votes) === leftVote);
+}
+const t0 = tr => tr.seen - tr.born;
+function assign(tr, p) { if (tr.pumps !== p) { if (p) hands.stop(tr); tr.pumps = p; } }
+
+function track(found, handed) {
+  const dpr = Math.min(devicePixelRatio, 2), W = overlay.clientWidth, H = overlay.clientHeight, t = performance.now() / 1000;
   if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) { overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr); }
   g2.setTransform(dpr, 0, 0, dpr, 0, 0); g2.clearRect(0, 0, W, H);
   const s = Math.max(W / video.videoWidth, H / video.videoHeight), vw = video.videoWidth * s, vh = video.videoHeight * s;
   const view = p => ({ x: ((W - vw) / 2 + (1 - p.x) * vw) / W, y: ((H - vh) / 2 + p.y * vh) / H });
-  const line = $('line').value / 100, seen = new Set(), used = {}, dots = []; let palm = null;
-
-  hands.forEach((lm, i) => {
-    let name = handed[i]?.[0]?.categoryName || 'hand'; if (used[name]) name += i; used[name] = 1;
-    const c = view(lm[9]), w = view(lm[0]);
-    roles[name] = c.x < .29 ? 'pump' : c.x > .36 ? 'keys' : roles[name] || 'keys';      // decided by where the hand is
-    if (roles[name] === 'pump') { palm = c; pumpHand(name, [c.x * W / H, c.y, Math.hypot((c.x - w.x) * W / H, c.y - w.y) * 1.6]); return; }
-    for (const tip of TIPS) {
-      if (tip === 4 && !$('thumbs').checked) continue;
-      const id = name + tip, p = view(lm[tip]); seen.add(id);
-      let f = fingers.get(id); if (!f) fingers.set(id, f = { down: false, midi: 0, y: p.y });
-      const z = Math.floor((p.x - KEY0) / (KEY1 - KEY0) * notes.length);
-      if (!f.down && p.y > line && f.y <= line && notes[z]) { f.down = true; f.midi = notes[z]; noteOn(id, f.midi); }
-      else if (f.down && p.y < line - HYST) { f.down = false; noteOff(id, f.midi); }
-      f.y = p.y; dots.push([p.x * W, p.y * H, f.down]);
-    }
-  });
-  for (const [id, f] of fingers) if (!seen.has(id)) { if (f.down) noteOff(id, f.midi); fingers.delete(id); }
-
-  /* air keys on the right */
-  const y = line * H, x0 = KEY0 * W, x1 = KEY1 * W, kw = (x1 - x0) / notes.length, mid = (x0 + x1) / 2;
-  const px = x => mid + (x - mid) * 1.04;
-  g2.textAlign = 'center';
-  notes.forEach((m, i) => {
-    const on = held(m), dark = isBlack(m), h = Math.min(H - y, H * (dark ? .15 : .21)) + (on ? 8 : 0), a = x0 + i * kw + 2, b = a + kw - 4;
-    const gr = g2.createLinearGradient(0, y, 0, y + h), c = dark ? '16,11,8' : '243,234,216';
-    gr.addColorStop(0, `rgba(${c},${on ? .95 : dark ? .72 : .5})`); gr.addColorStop(1, `rgba(${c},${on ? .8 : dark ? .5 : .16})`);
-    g2.fillStyle = gr; g2.beginPath(); g2.moveTo(a, y); g2.lineTo(b, y); g2.lineTo(px(b), y + h); g2.lineTo(px(a), y + h); g2.fill();
-    g2.font = `700 ${Math.min(36, kw * .5)}px Caveat,cursive`; g2.fillStyle = on && !dark ? '#2c2560' : '#fff';
-    g2.shadowColor = on && !dark ? 'transparent' : 'rgba(0,0,0,.7)'; g2.shadowBlur = 6; g2.fillText(SARGAM[i], (a + b) / 2, y + h * .62); g2.shadowBlur = 0;
-  });
-  g2.fillStyle = '#a3261e'; g2.fillRect(x0, y - 3, x1 - x0, 6);
-
-  /* air left in the bellows, on the left */
-  const bx = .035 * W, bw = .24 * W, bh = H * .3, by = Math.min(y - H * .09, H - bh - 10), folds = 7;
-  g2.fillStyle = 'rgba(16,11,8,.45)'; g2.fillRect(bx, by, bw, bh);
-  g2.fillStyle = 'rgba(163,38,30,.8)'; g2.fillRect(bx, by + bh * (1 - air), bw, bh * air);
-  g2.strokeStyle = 'rgba(243,234,216,.4)'; g2.lineWidth = 1.5; g2.beginPath();
-  for (let i = 1; i < folds; i++) { const fy = by + bh * i / folds; g2.moveTo(bx, fy); g2.lineTo(bx + bw / 2, fy + 5); g2.lineTo(bx + bw, fy); } g2.stroke();
-  g2.fillStyle = '#fff'; g2.font = `700 ${Math.min(36, bw * .24)}px Caveat,cursive`; g2.shadowColor = 'rgba(0,0,0,.8)'; g2.shadowBlur = 6; g2.fillText('pump', bx + bw / 2, by + bh * .56); g2.shadowBlur = 0;
-
-  if (palm) dots.push([palm.x * W, palm.y * H, breath > .08]);
-  for (const [x, yy, down] of dots) { g2.beginPath(); g2.arc(x, yy, down ? 10 : 6, 0, 7); g2.fillStyle = down ? '#a3261e' : '#f3ead8'; g2.fill(); g2.lineWidth = 2; g2.strokeStyle = down ? '#f3ead8' : 'rgba(0,0,0,.45)'; g2.stroke(); }
+  tuner.idle(t);
+  const trs = hands.match(found.map((lm, i) => ({ pts: lm.map(view), label: handed[i]?.[0]?.categoryName })), t);
+  pickPump(trs);
+  const tips = [];
+  for (const tr of trs) {
+    if (!tr.pumps) { if (tr.pumps === false) tips.push(...hands.play(tr, t)); continue; }
+    const c = tr.pts[9], w = tr.pts[0], A = W / H; tr.c = c;
+    pumpHand(tr.id, [c.x * A, c.y, Math.hypot((c.x - w.x) * A, c.y - w.y) * 1.6]);
+    /* the air left, as a ring around the pumping hand */
+    const x = c.x * W, y = c.y * H, r = Math.max(30, Math.min(62, Math.hypot((c.x - w.x) * W, (c.y - w.y) * H) * .7));
+    g2.lineCap = 'round'; g2.lineWidth = 9; g2.strokeStyle = 'rgba(16,11,8,.5)'; g2.beginPath(); g2.arc(x, y, r, 0, Math.PI * 2); g2.stroke();
+    if (air > .01) { g2.strokeStyle = '#a3261e'; g2.beginPath(); g2.arc(x, y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * air); g2.stroke(); }
+    g2.textAlign = 'center'; g2.fillStyle = '#fff'; g2.font = '700 28px Caveat,cursive'; g2.shadowColor = 'rgba(0,0,0,.85)'; g2.shadowBlur = 7; g2.fillText('pump', x, y + 9); g2.shadowBlur = 0;
+  }
+  drawTips(tips, W, H);
 }
 </script>
 </body>
